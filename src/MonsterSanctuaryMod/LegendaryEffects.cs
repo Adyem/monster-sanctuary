@@ -167,7 +167,7 @@ internal static class LegendaryDamageEffectsPatch
     {
         var caster = __instance.Action?.Caster;
         var target = damageItem?.target;
-        if (precalculation ||
+        if (precalculation || __result <= 0 ||
             !RandomizedModeState.Active ||
             caster == null ||
             target == null)
@@ -192,7 +192,6 @@ internal static class LegendaryDamageEffectsPatch
         }
 
         if (effects.Contains(LegendaryEffect.VampiricPulse) &&
-            __result > 0 &&
             LegendaryEffectRuntime.TryTrigger(LegendaryEffect.VampiricPulse, target))
         {
             caster.Heal(

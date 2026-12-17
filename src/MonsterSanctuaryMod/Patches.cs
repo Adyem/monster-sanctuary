@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace MonsterSanctuaryMod;
@@ -19,6 +22,47 @@ internal static class GameStartupValidationPatch
         GearGenerator.ValidateLegendaryEffects();
         UpgradeEconomy.ValidateRuntimeAssets();
         RelicEchoCatalog.Validate();
+        if (Environment.GetCommandLineArgs().Contains("-rgmSelfTest"))
+        {
+            GearSelfTest.Schedule();
+        }
+    }
+}
+
+[HarmonyPatch]
+internal static class SceneLoadDiagnosticsPatch
+{
+    private static MethodBase TargetMethod() =>
+        AccessTools.GetDeclaredMethods(typeof(GameController))
+            .Single(method =>
+                method.Name == "OnSceneLoaded" &&
+                method.GetParameters().Length == 2 &&
+                method.GetParameters()[0].ParameterType == typeof(Scene) &&
+                method.GetParameters()[1].ParameterType == typeof(LoadSceneMode));
+
+    private static void Postfix(Scene scene, LoadSceneMode mode)
+    {
+        if (scene.name == "MainMenu")
+        {
+            GearRegistry.ResetSession();
+        }
+        if (RandomizedModeState.PendingLoadedMode &&
+            scene.name != "MainScene" &&
+            scene.name != "MainMenu")
+        {
+            RandomizedModeState.PendingLoadedMode = false;
+            RandomizedModeState.Active = true;
+            if (Plugin.MigrateExistingEquipmentOnLoad.Value)
+            {
+                Plugin.ScheduleExistingEquipmentMigration();
+            }
+            Plugin.Debug($"Randomized Gear mode activated after scene load: {scene.name}.");
+        }
+
+        if (Plugin.SaveLoadTestLogging.Value)
+        {
+            Plugin.ModLog.LogInfo($"[SaveLoadTest] SCENE LOADED: {scene.name}, mode={mode}.");
+        }
     }
 }
 
@@ -195,12 +239,21 @@ internal static class NewGameMenuSetupPatch
     {
         if (RandomizedModeState.PendingNewGameSelection)
         {
-            GearRegistry.BeginNewModeSession();
+            if (SaveFileReadPatch.CarryingGear)
+            {
+                GearRegistry.RefreshLoadedEquipment();
+                SaveFileReadPatch.CarryingGear = false;
+            }
+            else
+            {
+                GearRegistry.ResetSession();
+            }
+            RandomizedModeState.Active = true;
             Plugin.ModLog.LogInfo("Randomized Gear mode enabled for the new game.");
         }
         else
         {
-            RandomizedModeState.Active = false;
+            GearRegistry.ResetSession();
         }
     }
 }
@@ -212,7 +265,7 @@ internal static class GameModeSavePatch
     {
         saveData.ProgressionBools ??= new List<string>();
         saveData.ProgressionBools.RemoveAll(value => value == RandomizedModeState.SaveMarker);
-        if (RandomizedModeState.Active)
+        if (RandomizedModeState.Active || RandomizedModeState.PendingLoadedMode)
         {
             saveData.ProgressionBools.Add(RandomizedModeState.SaveMarker);
         }
@@ -224,28 +277,114 @@ internal static class GameModeLoadPatch
 {
     private static void Postfix(SaveGameData saveData)
     {
-        RandomizedModeState.Active =
+        RandomizedModeState.PendingLoadedMode =
             saveData.ProgressionBools?.Contains(RandomizedModeState.SaveMarker) == true;
-        Plugin.Debug($"Randomized Gear mode loaded: {RandomizedModeState.Active}.");
+        RandomizedModeState.Active = false;
+        if (RandomizedModeState.PendingLoadedMode)
+        {
+            // GameModeManager has now restored the selected save's RelicMode.
+            GearRegistry.RefreshLoadedEquipment();
+        }
     }
 }
 
 [HarmonyPatch(typeof(SaveGameManager), nameof(SaveGameManager.LoadSaveGame), new[] { typeof(string) })]
 internal static class SaveFileReadPatch
 {
-    private static void Prefix(string fileName)
-    {
-        if (RandomizedModeState.SaveInProgress)
-        {
-            return;
-        }
+    // The menu deserializes every slot up front. Remember the exact file that
+    // succeeded (including backup fallbacks), without swapping live registries.
+    private static readonly ConditionalWeakTable<SaveGameData, string> Paths = new();
+    internal static bool CarryingGear { get; set; }
+    internal static bool Resolving { get; private set; }
+    internal static bool RestoreOriginals { get; private set; }
+    internal static bool MissingGear { get; set; }
 
-        var slot = GearRegistry.TryParseSlot(fileName);
-        if (slot >= 0)
+    private static void Postfix(string fileName, SaveGameData __result)
+    {
+        if (__result != null && !RandomizedModeState.SaveInProgress && !Resolving)
         {
-            GearRegistry.LoadSlot(slot);
+            Paths.Add(__result, fileName);
         }
     }
+
+    internal static bool RestoreSelection(SaveGameData[] saves, int slot, bool plus)
+    {
+        var preview = saves[slot];
+        if (preview?.ProgressionBools?.Contains(RandomizedModeState.SaveMarker) != true)
+        {
+            return true;
+        }
+
+        SaveLoadDiagnostics.Begin($"slot {slot + 1}");
+        try
+        {
+            if (!Paths.TryGetValue(preview, out var path) || !GearRegistry.LoadSlot(slot))
+            {
+                throw new InvalidOperationException("Cannot locate the selected save and gear registry.");
+            }
+
+            Resolving = true;
+            RestoreOriginals = plus && !RandomizedModeState.PendingNewGameSelection;
+            MissingGear = false;
+            var data = SaveGameManager.Instance.LoadSaveGame(path);
+            if (data == null || MissingGear ||
+                data.ProgressionBools?.Contains(RandomizedModeState.SaveMarker) != true)
+            {
+                throw new InvalidOperationException("Save and generated equipment do not match.");
+            }
+            Paths.Add(data, path);
+            saves[slot] = data;
+            CarryingGear = plus && !RestoreOriginals;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            GearRegistry.ResetSession();
+            SaveLoadDiagnostics.Failed(ex);
+            Plugin.ModLog.LogError($"Could not restore gear for slot {slot + 1}: {ex.Message}");
+            if (GearRegistry.TestDirectory == null)
+                PopupController.Instance?.ShowMessage("Gear unavailable",
+                    $"Restore the matching slot-{slot}.gear file before loading this save.", null);
+            return false;
+        }
+        finally
+        {
+            Resolving = false;
+            RestoreOriginals = false;
+        }
+    }
+}
+
+[HarmonyPatch(typeof(SaveGameMenu), "OnItemSelected")]
+internal static class SelectedSavePatch
+{
+    // Validate before the menu closes and schedules a fade to black.
+    private static bool Prefix(MenuListItem __0, SaveGameData[] ___saveData,
+        List<SaveGameSlot> ___saveGameSlots, int ___currentPage,
+        SaveGameMenu.EOpenType ___openType, bool ___choosingCopySlot)
+    {
+        if (___choosingCopySlot || ___openType != SaveGameMenu.EOpenType.LoadGame) return true;
+        var index = ___saveGameSlots.IndexOf(__0.GetComponent<SaveGameSlot>());
+        return index >= 0 && SaveFileReadPatch.RestoreSelection(___saveData, ___currentPage * 10 + index, false);
+    }
+}
+
+[HarmonyPatch(typeof(SaveGameMenu), "StartNewGamePlus", new[] { typeof(bool) })]
+internal static class PlusSavePatch
+{
+    private static bool Prefix(SaveGameData[] ___saveData, int ___newGamePlusOriginalSlot, MenuList ___MenuList)
+    {
+        SaveFileReadPatch.CarryingGear = false;
+        if (SaveFileReadPatch.RestoreSelection(___saveData, ___newGamePlusOriginalSlot, true)) return true;
+        ___MenuList.SetLocked(false);
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(SaveGameMenu), "StartNewGame")]
+internal static class FreshSavePatch
+{
+    private static void Prefix() => SaveFileReadPatch.CarryingGear = false;
 }
 
 [HarmonyPatch(typeof(SaveGameManager), nameof(SaveGameManager.LoadSaveGame), new[]
@@ -254,41 +393,34 @@ internal static class SaveFileReadPatch
 })]
 internal static class SaveGameLoadedPatch
 {
-    private static void Postfix(SaveGameData saveData, int saveGameSlot)
+    private static void Postfix(int saveGameSlot) =>
+        SaveLoadDiagnostics.Complete(saveGameSlot, RandomizedModeState.PendingLoadedMode);
+
+    private static Exception? Finalizer(Exception? __exception)
     {
-        if (!RandomizedModeState.Active &&
-            saveData.ProgressionBools?.Contains(RandomizedModeState.SaveMarker) == true)
+        if (__exception != null)
         {
-            GearRegistry.LoadSlot(saveGameSlot);
-            RandomizedModeState.Active = true;
+            SaveLoadDiagnostics.Failed(__exception);
         }
 
-        if (RandomizedModeState.Active)
-        {
-            GearGenerator.ConvertExistingPlayerEquipment();
-        }
+        return __exception;
     }
 }
 
 [HarmonyPatch(typeof(SaveGameManager), nameof(SaveGameManager.SaveGame), new[] { typeof(bool) })]
 internal static class SaveFileWritePatch
 {
-    private static void Prefix(SaveGameManager __instance)
+    private static bool Prefix(SaveGameManager __instance)
     {
+        if ((RandomizedModeState.Active || RandomizedModeState.PendingLoadedMode) &&
+            GameController.Instance.IsStoryMode && !GearRegistry.SaveSlot(__instance.SaveGameSlot))
+        {
+            PopupController.Instance?.ShowMessage("Saving failed",
+                "Could not write randomized gear. Check file permissions and free space, then save again.", null);
+            return false;
+        }
         RandomizedModeState.SaveInProgress = true;
-        if (RandomizedModeState.Active)
-        {
-            GearRegistry.SaveSlot(__instance.SaveGameSlot);
-        }
-    }
-
-    private static void Postfix(SaveGameManager __instance)
-    {
-        if (RandomizedModeState.Active)
-        {
-            GearRegistry.SaveSlot(__instance.SaveGameSlot);
-        }
-        RandomizedModeState.SaveInProgress = false;
+        return true;
     }
 
     private static Exception? Finalizer(Exception? __exception)
@@ -315,6 +447,7 @@ internal static class DeleteSavePatch
 [HarmonyPatch]
 internal static class WorldDataReferencePatch
 {
+
     private static MethodBase TargetMethod() =>
         AccessTools.GetDeclaredMethods(typeof(WorldData))
             .Single(method =>
@@ -325,21 +458,18 @@ internal static class WorldDataReferencePatch
 
     private static void Postfix(int id, ref Referenceable __result)
     {
-        if (__result == null)
+        if (id == LegendaryTokenRegistry.TokenId)
         {
-            var generated = GearRegistry.GetOrCreateEquipment(id);
-            if (generated != null)
-            {
-                __result = generated;
-                return;
-            }
-
-            var token = LegendaryTokenRegistry.Resolve(id);
-            if (token != null)
-            {
-                __result = token;
-            }
+            if (SaveFileReadPatch.RestoreOriginals) __result = null!;
+            else if (__result == null) __result = LegendaryTokenRegistry.Resolve(id)!;
+            return;
         }
+        if (!SaveFileReadPatch.Resolving || !GearRegistry.IsGeneratedId(id)) return;
+
+        __result = SaveFileReadPatch.RestoreOriginals
+            ? GearRegistry.GetOriginal(id)!
+            : GearRegistry.GetOrCreateEquipment(id)!;
+        if (__result == null) SaveFileReadPatch.MissingGear = true;
     }
 }
 
@@ -681,6 +811,32 @@ internal static class EquipmentTooltipPatch
         if (GearRegistry.TryGetRecord(__instance, out var record))
         {
             __result += "\n" + GearRegistry.GetAdditionalTooltip(__instance, record);
+        }
+    }
+}
+
+// Only the inventory filter needs an upgrade target. Keep the actual chain
+// finite for team comparisons, item sorting and equipment initialization.
+[HarmonyPatch(typeof(UpgradeMenu), "UpdateMenuList")]
+internal static class UpgradeListPatch
+{
+    private static GameObject? ListTarget(Equipment equipment) =>
+        RandomizedModeState.Active && GearRegistry.IsGenerated(equipment)
+            ? equipment.gameObject
+            : equipment.UpgradesTo;
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var field = AccessTools.Field(typeof(Equipment), nameof(Equipment.UpgradesTo));
+        var target = AccessTools.Method(typeof(UpgradeListPatch), nameof(ListTarget));
+        foreach (var instruction in instructions)
+        {
+            if (instruction.LoadsField(field))
+            {
+                instruction.opcode = OpCodes.Call;
+                instruction.operand = target;
+            }
+            yield return instruction;
         }
     }
 }

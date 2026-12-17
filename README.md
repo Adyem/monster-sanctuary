@@ -26,7 +26,14 @@ BepInEx/config/RandomizedGearMode/slot-<number>.gear
 ```
 
 Copying or deleting a save through the game also copies or removes its gear
-registry.
+registry. Slot numbers in the registry start at zero. Back up `Savegame6.dat`
+with `slot-5.gear`, for example. The previous registry is kept as
+`slot-5.gear.bak` when replacing it. Keep matching pairs together. Steam Cloud
+may restore only the game file. Loading stops if the registry is missing or a
+generated item cannot be resolved.
+
+When starting New Game Plus with Randomized Gear switched off, generated
+equipment reverts to its original base item and upgrade tokens are omitted.
 
 ## Implemented rules
 
@@ -66,6 +73,14 @@ registry.
   materials plus a modest gold fee. Rerolling preserves item level, rarity,
   and any Legendary power. Weapons always receive a valid offensive profile
   after a reroll; accessories still exclude Attack and Magic.
+- Choose **Inspect / replace one modifier** at the blacksmith for a free
+  breakdown of each stat. A 100% roll is the baseline at that item level.
+  Most rolls range from 85% to 115%, while Damage Reduction is fixed at 5%.
+  Select one stat to see the price. The confirmation defaults to Cancel.
+  Replacing it costs the same materials as a full reroll and twice the gold.
+  You get a different eligible stat with a fresh roll. Other rolls, Legendary
+  powers and Relic Echoes stay intact. Replacing a weapon's attack profile
+  switches it to one of the other two profiles.
 - Upgrade and reroll materials are selected deterministically from the
   crafting-material tier appropriate to item level. The precise material is
   varied using the source equipment, rarity, item level, reroll count, and
@@ -78,8 +93,10 @@ registry.
 - Online Arena entry and online battle startup are blocked while this mode is
   active. Generated item IDs are local and are intentionally never sent into
   PvP.
-- Enabling the mode for New Game Plus converts carried ordinary inventory and
-  equipped items. Existing Relics are not converted.
+- Loading a randomized save leaves ordinary gear alone by default. To convert
+  existing inventory and equipped gear, back up the save and its gear file,
+  then enable `Gameplay.MigrateExistingEquipmentOnLoad` before loading.
+  Existing Relics are excluded.
 
 ## Relics of Chaos compatibility
 
@@ -207,6 +224,28 @@ dotnet build .\src\MonsterSanctuaryMod\MonsterSanctuaryMod.csproj --configuratio
 After launching the game, inspect `BepInEx/LogOutput.log`. Set
 `VerboseLogging = true` in the generated BepInEx config only while diagnosing
 item generation or save-load behavior.
+
+## Runtime check
+
+With the game closed, build the plugin and run once from the game directory:
+
+```powershell
+.\scripts\build.ps1
+& '.\Monster Sanctuary.exe' -batchmode -rgmSelfTest -logFile rgm-test.log
+```
+
+The game exits after the checks. Verify a **fresh timestamp**, the expected
+mod version and `PASS` in `BepInEx/config/gear-self-test.log`. A stale result
+or `RUNNING` does not count. Check `BepInEx/LogOutput.log` and `rgm-test.log`
+for startup errors or a failed check. Remove any Steam test options before play.
+
+The suite uses disposable inventories, temporary gear files and synthetic
+save data. It samples 10,000 evenly spaced rarity rolls at each of 42 levels,
+checks crafting and rejection paths, exercises the blacksmith popup, and
+tests reward ordering, typed hits, Phoenix Oath, relic restrictions, older
+gear formats, slot switching and New Game Plus fallback. It does not play
+through a full encounter or shop transaction. Check those manually along
+with controller navigation, text fit and a reload after restarting the game.
 
 ## Testing warning
 

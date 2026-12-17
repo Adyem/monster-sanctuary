@@ -9,6 +9,7 @@ internal static class GearGenerator
 {
     private static System.Random? _random;
     private static int _randomSeed;
+    private static bool _convertingExistingEquipment;
 
     internal static Equipment Generate(Equipment original, int itemLevel, GearSource source)
     {
@@ -196,45 +197,67 @@ internal static class GearGenerator
         }
     }
 
-    internal static void ConvertExistingPlayerEquipment()
+    internal static IEnumerable<object?> ConvertExistingPlayerEquipmentIncremental()
     {
-        if (!RandomizedModeState.Active)
+        if (!RandomizedModeState.Active || _convertingExistingEquipment)
         {
-            return;
+            yield break;
         }
 
-        var player = PlayerController.Instance;
-        if (player == null)
+        _convertingExistingEquipment = true;
+        try
         {
-            return;
+            var player = PlayerController.Instance;
+            if (player == null)
+            {
+                yield break;
+            }
+
+            foreach (var step in ConvertInventoryIncremental(player.Inventory))
+            {
+                yield return step;
+            }
+
+            var monsters = player.Monsters?.AllMonster;
+            if (monsters == null)
+            {
+                yield break;
+            }
+
+            foreach (var monster in monsters)
+            {
+                foreach (var step in ConvertEquippedItemsIncremental(monster))
+                {
+                    yield return step;
+                }
+            }
         }
-
-        ConvertInventory(player.Inventory);
-
-        var monsters = player.Monsters?.AllMonster;
-        if (monsters == null)
+        finally
         {
-            return;
-        }
-
-        foreach (var monster in monsters)
-        {
-            ConvertEquippedItems(monster);
+            _convertingExistingEquipment = false;
         }
     }
 
-    private static void ConvertInventory(InventoryManager inventory)
+    private static IEnumerable<object?> ConvertInventoryIncremental(InventoryManager inventory)
     {
         if (inventory == null)
         {
-            return;
+            yield break;
         }
 
-        ConvertInventoryList(inventory, inventory.Weapons);
-        ConvertInventoryList(inventory, inventory.Accessories);
+        foreach (var step in ConvertInventoryListIncremental(inventory, inventory.Weapons))
+        {
+            yield return step;
+        }
+        foreach (var step in ConvertInventoryListIncremental(inventory, inventory.Accessories))
+        {
+            yield return step;
+        }
     }
 
-    private static void ConvertInventoryList(InventoryManager inventory, List<InventoryItem> list)
+    private static IEnumerable<object?> ConvertInventoryListIncremental(
+        InventoryManager inventory,
+        List<InventoryItem> list)
     {
         foreach (var entry in list.ToList())
         {
@@ -259,15 +282,17 @@ internal static class GearGenerator
             {
                 RandomizedModeState.BypassInventoryRandomization = false;
             }
+
+            yield return null;
         }
     }
 
-    private static void ConvertEquippedItems(Monster monster)
+    private static IEnumerable<object?> ConvertEquippedItemsIncremental(Monster monster)
     {
         var manager = monster.Equipment;
         if (manager?.Equipment == null)
         {
-            return;
+            yield break;
         }
 
         for (var i = 0; i < manager.Equipment.Length; i++)
@@ -280,9 +305,11 @@ internal static class GearGenerator
 
             var generated = Generate(current, monster.Level, GearSource.Migration);
             manager.Equip(generated, (EquipmentManager.EquipmentSlot)i, false);
+            yield return null;
         }
 
         monster.CalculateCurrentStats();
+        yield return null;
     }
 
     private static Equipment? FindSafeTemplate(Equipment original)
@@ -315,14 +342,7 @@ internal static class GearGenerator
     internal static void AddRarityAffix(GearRecord record, bool weapon)
     {
         var random = GetRandom();
-        var available = Enum.GetValues(typeof(GearAffix))
-            .Cast<GearAffix>()
-            // A weapon keeps its original offensive profile when rarity rises;
-            // accessories may never acquire an offensive profile.
-            .Where(affix => !IsOffensiveAffix(affix))
-            .Where(affix => IsAllowedForEquipment(affix, weapon))
-            .Where(affix => !record.Affixes.Contains(affix))
-            .ToList();
+        var available = Candidates(record, weapon, false);
         if (available.Count == 0)
         {
             return;
@@ -331,6 +351,27 @@ internal static class GearGenerator
         var affix = available[random.Next(available.Count)];
         record.Affixes.Add(affix);
         record.RollBasisPoints.Add(random.Next(8500, 11501));
+    }
+
+    private static List<GearAffix> Candidates(GearRecord record, bool weapon, bool offense) =>
+        Enum.GetValues(typeof(GearAffix)).Cast<GearAffix>()
+            .Where(affix => IsOffensiveAffix(affix) == offense &&
+                IsAllowedForEquipment(affix, weapon) && !record.Affixes.Contains(affix))
+            .ToList();
+
+    internal static bool ReplaceAffix(GearRecord record, bool weapon, int index)
+    {
+        if (index < 0 || index >= record.Affixes.Count ||
+            record.RollBasisPoints.Count != record.Affixes.Count) return false;
+
+        // A weapon's attack slot can change profile but cannot become a utility slot.
+        var available = Candidates(record, weapon, IsOffensiveAffix(record.Affixes[index]));
+        if (available.Count == 0) return false;
+        var random = GetRandom();
+        record.Affixes[index] = available[random.Next(available.Count)];
+        record.RollBasisPoints[index] = random.Next(8500, 11501);
+        record.RerollCount++;
+        return true;
     }
 
     internal static void RerollAffixes(GearRecord record, bool weapon)
@@ -351,6 +392,7 @@ internal static class GearGenerator
 
     internal static void NormalizeAffixes(GearRecord record, bool weapon)
     {
+        var capacity = GearBalance.GetAffixCount(record.Rarity);
         var offensive = record.Affixes
             .Select((affix, index) => new { affix, index })
             .Where(entry => IsOffensiveAffix(entry.affix))
@@ -372,8 +414,17 @@ internal static class GearGenerator
             var profile = (GearAffix)GetRandom().Next(
                 (int)GearAffix.Attack,
                 (int)GearAffix.HybridOffense + 1);
-            record.Affixes.Insert(0, profile);
-            record.RollBasisPoints.Insert(0, GetRandom().Next(8500, 11501));
+            if (record.Affixes.Count >= capacity)
+            {
+                // Old weapons could fill every slot with utility. Reuse the
+                // first slot's strength rather than granting an extra roll.
+                record.Affixes[0] = profile;
+            }
+            else
+            {
+                record.Affixes.Insert(0, profile);
+                record.RollBasisPoints.Insert(0, GetRandom().Next(8500, 11501));
+            }
         }
         else if (offensive.Count > 1)
         {
@@ -389,9 +440,28 @@ internal static class GearGenerator
             record.RollBasisPoints.Insert(0, quality);
         }
 
-        while (record.Affixes.Count < GearBalance.GetAffixCount(record.Rarity))
+        // Earlier migrations could already have added an extra slot.
+        while (record.Affixes.Count > capacity)
         {
+            var last = record.Affixes.Count - 1;
+            if (weapon && IsOffensiveAffix(record.Affixes[last])) last--;
+            record.Affixes.RemoveAt(last);
+            record.RollBasisPoints.RemoveAt(last);
+        }
+
+        while (record.Affixes.Count < capacity)
+        {
+            var countBefore = record.Affixes.Count;
             AddRarityAffix(record, weapon);
+            if (record.Affixes.Count == countBefore)
+            {
+                // A malformed or future-version record may have no compatible
+                // affixes left. Do not spin forever while normalizing it.
+                Plugin.ModLog.LogWarning(
+                    $"Could not complete affixes for randomized gear record {record.Id}; " +
+                    $"stopping at {record.Affixes.Count}/{GearBalance.GetAffixCount(record.Rarity)}.");
+                break;
+            }
         }
     }
 

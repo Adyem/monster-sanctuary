@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 
@@ -10,6 +11,17 @@ internal static class UpgradeInteraction
     private static MenuList? _itemList;
     private static Equipment? _equipment;
 
+    internal static void Update()
+    {
+        if (_itemList == null || MultiChoicePopup.Instance?.IsOpen == true)
+        {
+            return;
+        }
+
+        _itemList.SetLocked(false);
+        ClearSelection();
+    }
+
     internal static bool TryOpen(UpgradeMenu menu, MenuList itemList, MenuListItem menuItem)
     {
         var equipment = ResolveEquipment(menuItem);
@@ -20,30 +32,36 @@ internal static class UpgradeInteraction
             return false;
         }
 
+        if (MultiChoicePopup.Instance == null)
+        {
+            Plugin.ModLog.LogError("Cannot open randomized gear action popup because MultiChoicePopup is unavailable; leaving the item list unlocked.");
+            itemList.SetLocked(false);
+            ClearSelection();
+            return true;
+        }
+
         _menu = menu;
         _itemList = itemList;
         _equipment = equipment;
         itemList.SetLocked(true);
 
-        var options = record.Rarity == GearRarity.Legendary
-            ? new[]
+        try
+        {
+            var operations = Operations(record.Rarity);
+            var options = operations.Select(operation => operation switch
             {
-                $"Reroll modifiers ({UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers)})",
-                "Cancel"
-            }
-            : new[]
-            {
-                $"Increase to {record.Rarity + 1} ({UpgradeEconomy.DescribeCost(record, UpgradeOperation.IncreaseRarity)})",
-                $"Reroll modifiers ({UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers)})",
-                "Cancel"
-            };
-
-        MultiChoicePopup.Instance.Open(
-            true,
-            OnActionSelected,
-            "Modify Randomized Gear",
-            0,
-            options);
+                UpgradeOperation.IncreaseRarity => $"Increase to {record.Rarity + 1} ({UpgradeEconomy.DescribeCost(record, operation)})",
+                UpgradeOperation.ReplaceModifier => "Inspect / replace one modifier",
+                _ => $"Reroll all ({UpgradeEconomy.DescribeCost(record, operation)})"
+            }).Append("Cancel").ToArray();
+            OpenChoice("Modify Randomized Gear", selection => OnActionSelected(operations, selection), options);
+        }
+        catch (Exception exception)
+        {
+            Plugin.ModLog.LogError($"Opening randomized gear popup failed; unlocking its item list: {exception}");
+            Finish();
+            return true;
+        }
         return true;
     }
 
@@ -56,7 +74,7 @@ internal static class UpgradeInteraction
 
         if (record.Rarity == GearRarity.Legendary)
         {
-            return "Legendary rarity is maximum. Select the item to reroll all five modifiers while keeping its item level and Legendary effect.\n\n" +
+            return "Maximum rarity. Inspect rolls, replace one modifier or reroll all five. Your Legendary power stays the same.\n\n" +
                    "Reroll cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers);
         }
 
@@ -68,51 +86,118 @@ internal static class UpgradeInteraction
                          : string.Empty)
                    : string.Empty) +
                "\n\nRarity cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.IncreaseRarity) +
-               "\nReroll cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers);
+               "\nReroll cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers) +
+               "\nSelect to inspect or replace one modifier.";
     }
 
-    private static void OnActionSelected(int selection)
+    internal static List<UpgradeOperation> Operations(GearRarity rarity)
+    {
+        var choices = new List<UpgradeOperation>();
+        if (rarity != GearRarity.Legendary) choices.Add(UpgradeOperation.IncreaseRarity);
+        choices.Add(UpgradeOperation.RerollModifiers);
+        choices.Add(UpgradeOperation.ReplaceModifier);
+        return choices;
+    }
+
+    private static void OnActionSelected(List<UpgradeOperation> operations, int selection)
+    {
+        var equipment = _equipment;
+        if (selection < 0 || selection >= operations.Count || equipment == null ||
+            !GearRegistry.TryGetRecord(equipment, out var record))
+        {
+            Finish();
+            return;
+        }
+
+        var operation = operations[selection];
+        if (operation != UpgradeOperation.ReplaceModifier)
+        {
+            Apply(operation, null);
+            return;
+        }
+
+        var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
+        var options = record.Affixes.Select((_, i) => GearRegistry.DescribeRoll(record, i, weapon))
+            .Append("Cancel").ToArray();
+        OpenChoice("Inspect rolls (85-115%)", index =>
+        {
+            if (index < 0 || index >= record.Affixes.Count)
+            {
+                Finish();
+                return;
+            }
+            OpenChoice("Replace " + options[index] + "?", choice =>
+            {
+                if (choice == 1) Apply(operation, index);
+                else Finish();
+            }, "Cancel", "Replace (" + UpgradeEconomy.DescribeCost(record, operation) + ")");
+        }, options);
+    }
+
+    private static void OpenChoice(string title, MultiChoicePopup.ConfirmDelegate callback, params string[] options)
+    {
+        try
+        {
+            MultiChoicePopup.Instance.Open(true, selection =>
+            {
+                try
+                {
+                    callback(selection);
+                }
+                catch (Exception ex)
+                {
+                    Finish();
+                    Plugin.ModLog.LogError(ex);
+                }
+            }, title, 0, options);
+        }
+        catch (Exception ex)
+        {
+            Finish();
+            Plugin.ModLog.LogError(ex);
+        }
+    }
+
+    private static void Finish()
     {
         _itemList?.SetLocked(false);
-        var equipment = _equipment;
-        if (equipment == null || !GearRegistry.TryGetRecord(equipment, out var record))
-        {
-            ClearSelection();
-            return;
-        }
+        ClearSelection();
+    }
 
-        var operation = record.Rarity == GearRarity.Legendary
-            ? selection == 0 ? UpgradeOperation.RerollModifiers : (UpgradeOperation?)null
-            : selection switch
-            {
-                0 => UpgradeOperation.IncreaseRarity,
-                1 => UpgradeOperation.RerollModifiers,
-                _ => null
-            };
-        if (operation == null)
+    private static void Apply(UpgradeOperation operation, int? index)
+    {
+        try
         {
-            ClearSelection();
-            return;
+            if (RandomizedModeState.Active && _equipment != null &&
+                GearRegistry.TryGetRecord(_equipment, out var record))
+                Modify(_equipment, record, operation, index);
         }
+        finally
+        {
+            Finish();
+        }
+    }
 
-        if (!UpgradeEconomy.CanAfford(record, operation.Value, out var reason))
+    private static void Modify(Equipment equipment, GearRecord record, UpgradeOperation operation, int? index)
+    {
+        if (!UpgradeEconomy.CanAfford(record, operation, out var reason))
         {
             PopupController.Instance?.ShowMessage("Cannot Modify Gear", reason, null);
-            ClearSelection();
             return;
         }
 
         // Capture the pre-upgrade price. Increasing rarity and rerolling both
         // change fields used to derive the deterministic material selection.
-        var materialCost = UpgradeEconomy.GetMaterials(record, operation.Value);
-        var goldCost = UpgradeEconomy.GetGoldFee(record, operation.Value);
+        var materialCost = UpgradeEconomy.GetMaterials(record, operation);
+        var goldCost = UpgradeEconomy.GetGoldFee(record, operation);
+        var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
+        var previous = index.HasValue ? GearRegistry.DescribeRoll(record, index.Value, weapon) : "";
         var completed = operation == UpgradeOperation.IncreaseRarity
             ? GearRegistry.IncreaseRarity(equipment, out _)
-            : GearRegistry.RerollModifiers(equipment);
+            : GearRegistry.RerollModifiers(equipment, index);
         if (!completed)
         {
             PopupController.Instance?.ShowMessage("Cannot Modify Gear", "This item cannot be modified.", null);
-            ClearSelection();
             return;
         }
 
@@ -121,11 +206,12 @@ internal static class UpgradeInteraction
         PlayUpgradeSound();
         RefreshMenu();
 
-        var result = operation == UpgradeOperation.IncreaseRarity
-            ? $"The item is now {record.Rarity} and gained one modifier."
-            : $"Rerolled all {record.Affixes.Count} modifiers. The item level, rarity, and Legendary power were preserved.";
+        var result = index.HasValue
+            ? $"Removed {previous}\nGained {GearRegistry.DescribeRoll(record, index.Value, weapon)}"
+            : operation == UpgradeOperation.IncreaseRarity
+                ? $"Now {record.Rarity}\nGained {GearRegistry.DescribeRoll(record, record.Affixes.Count - 1, weapon)}"
+                : $"Rerolled all {record.Affixes.Count} modifiers. Item level, rarity and powers were preserved.";
         PopupController.Instance?.ShowMessage("Gear Modified", result, null);
-        ClearSelection();
     }
 
     private static Equipment? ResolveEquipment(MenuListItem menuItem) =>

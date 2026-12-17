@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
+using System.Reflection;
 using BepInEx;
 using HarmonyLib;
 using UnityEngine;
@@ -19,7 +19,36 @@ internal static class GearRegistry
     private static readonly Dictionary<int, GearRecord> Records = new();
     private static readonly Dictionary<int, Equipment> RuntimeEquipment = new();
     private static int _nextId = FirstGeneratedId;
-    private static int _loadedSlot = -1;
+    private static readonly FieldInfo? ReferenceableCacheField =
+        AccessTools.Field(typeof(WorldData), "ReferenceableCache");
+    [ThreadStatic]
+    private static bool _resolvingEquipment;
+
+    internal static bool IsGeneratedId(int id) => id >= FirstGeneratedId;
+
+    internal static Equipment? GetOriginal(int id) =>
+        Records.TryGetValue(id, out var record) ? GetSourceEquipment(record) : null;
+
+    internal static bool IsKnownGeneratedId(int id) =>
+        id >= FirstGeneratedId && Records.ContainsKey(id);
+
+    internal static Equipment? TryGetRuntimeEquipment(int id) =>
+        RuntimeEquipment.TryGetValue(id, out var equipment) ? equipment : null;
+
+    internal static void RefreshLoadedEquipment()
+    {
+        if (Records.Count == 0 || GameController.Instance?.WorldData == null)
+        {
+            return;
+        }
+
+        foreach (var pair in RuntimeEquipment)
+        {
+            var record = Records[pair.Key];
+            EnsureEcho(record, pair.Value.Type == Equipment.EquipmentType.Weapon);
+            RefreshEquipment(pair.Value, record);
+        }
+    }
 
     internal static void Initialize()
     {
@@ -61,7 +90,7 @@ internal static class GearRegistry
         {
             Id = _nextId++,
             BaseEquipmentId = baseEquipmentId,
-            SourceEquipmentId = sourceEquipmentId > 0 ? sourceEquipmentId : baseEquipmentId,
+            SourceEquipmentId = sourceEquipmentId >= 0 ? sourceEquipmentId : baseEquipmentId,
             ItemLevel = GearBalance.ClampItemLevel(itemLevel),
             Rarity = rarity,
             LegendaryEffect = legendaryEffect,
@@ -75,6 +104,24 @@ internal static class GearRegistry
     }
 
     internal static Equipment? GetOrCreateEquipment(int id)
+    {
+        if (!IsKnownGeneratedId(id) || _resolvingEquipment)
+        {
+            return TryGetRuntimeEquipment(id);
+        }
+
+        _resolvingEquipment = true;
+        try
+        {
+            return GetOrCreateEquipmentCore(id);
+        }
+        finally
+        {
+            _resolvingEquipment = false;
+        }
+    }
+
+    private static Equipment? GetOrCreateEquipmentCore(int id)
     {
         if (RuntimeEquipment.TryGetValue(id, out var existing) && existing != null)
         {
@@ -119,10 +166,6 @@ internal static class GearRegistry
 
         RuntimeEquipment[record.Id] = equipment;
         cache[record.Id] = equipment;
-        if (!world.Referenceables.Contains(equipment))
-        {
-            world.Referenceables.Add(equipment);
-        }
 
         return equipment;
     }
@@ -135,7 +178,6 @@ internal static class GearRegistry
         }
 
         record.UpgradeToId = 0;
-        equipment.UpgradesTo = equipment.gameObject;
         equipment.UpgradeMaterials = UpgradeEconomy.GetDisplayedMaterials(record);
     }
 
@@ -161,14 +203,22 @@ internal static class GearRegistry
         return true;
     }
 
-    internal static bool RerollModifiers(Equipment equipment)
+    internal static bool RerollModifiers(Equipment equipment, int? index = null)
     {
         if (!TryGetRecord(equipment, out var record))
         {
             return false;
         }
 
-        GearGenerator.RerollAffixes(record, equipment.Type == Equipment.EquipmentType.Weapon);
+        var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
+        if (index.HasValue)
+        {
+            if (!GearGenerator.ReplaceAffix(record, weapon, index.Value)) return false;
+        }
+        else
+        {
+            GearGenerator.RerollAffixes(record, weapon);
+        }
         RefreshEquipment(equipment, record);
         return true;
     }
@@ -257,23 +307,11 @@ internal static class GearRegistry
             baseName = equipment.Type == Equipment.EquipmentType.Weapon ? "Weapon" : "Accessory";
         }
 
-        var displayName = $"[{record.Rarity}] {baseName}  iLvl {record.ItemLevel}";
-        return record.Rarity switch
-        {
-            GearRarity.Magic => GameDefines.FormatTextRGB(
-                displayName,
-                new Color(0.20f, 1.00f, 0.20f, 1.00f)),
-            GearRarity.Rare => GameDefines.FormatTextRGB(
-                displayName,
-                new Color(0.25f, 0.55f, 1.00f, 1.00f)),
-            GearRarity.Epic => GameDefines.FormatTextRGB(
-                displayName,
-                new Color(0.75f, 0.30f, 1.00f, 1.00f)),
-            GearRarity.Legendary => GameDefines.FormatTextRGB(
-                displayName,
-                new Color(1.00f, 0.55f, 0.10f, 1.00f)),
-            _ => displayName
-        };
+        // tk2dTextMesh inventory labels do not consistently parse the game's
+        // rich-text color markup. Supplying FormatTextRGB here can render the
+        // raw hex tag (for example, "C33f33ff") and overrun the equipment UI.
+        // Keep the identity in plain text; the tooltip can carry the details.
+        return $"[{record.Rarity}] {baseName} iLvl {record.ItemLevel}";
     }
 
     internal static string GetAdditionalTooltip(Equipment equipment, GearRecord record)
@@ -281,8 +319,7 @@ internal static class GearRegistry
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
         var lines = new List<string>
         {
-            $"Item Level: {record.ItemLevel}",
-            $"Rarity: {record.Rarity}"
+            $"{record.Rarity}  |  iLvl {record.ItemLevel}  |  Rerolls: {record.RerollCount}"
         };
 
         for (var i = 0; i < record.Affixes.Count; i++)
@@ -309,7 +346,7 @@ internal static class GearRegistry
             }
             else
             {
-                lines.Add($"+{Mathf.RoundToInt(magnitude * 100f)}% {GetAffixName(affix)}");
+                lines.Add($"+{magnitude * 100f:0.##}% {GetAffixName(affix)}");
             }
         }
 
@@ -325,35 +362,30 @@ internal static class GearRegistry
         return string.Join("\n", lines);
     }
 
-    internal static void BeginNewModeSession()
+    internal static void ResetSession()
     {
         ClearRuntimeEquipment();
         Records.Clear();
         _nextId = FirstGeneratedId;
-        _loadedSlot = -1;
         RandomizedModeState.PendingPopupReveals.Clear();
         RandomizedModeState.PendingInventoryGrants.Clear();
-        RandomizedModeState.Active = true;
+        RandomizedModeState.PendingLoadedMode = false;
+        RandomizedModeState.Active = false;
     }
 
-    internal static void LoadSlot(int slot)
+    internal static bool LoadSlot(int slot)
     {
-        if (slot < 0 || (_loadedSlot == slot && Records.Count > 0))
+        ResetSession();
+        if (slot < 0)
         {
-            return;
+            return false;
         }
-
-        ClearRuntimeEquipment();
-        Records.Clear();
-        _nextId = FirstGeneratedId;
-        _loadedSlot = slot;
-        RandomizedModeState.PendingPopupReveals.Clear();
-        RandomizedModeState.PendingInventoryGrants.Clear();
 
         var path = GetSlotPath(slot);
         if (!File.Exists(path))
         {
-            return;
+            Plugin.ModLog.LogWarning($"Missing randomized gear registry: {path}");
+            return false;
         }
 
         try
@@ -361,7 +393,7 @@ internal static class GearRegistry
             var lines = File.ReadAllLines(path);
             if (lines.Length == 0)
             {
-                return;
+                return false;
             }
 
             var header = lines[0].Split('|');
@@ -369,35 +401,39 @@ internal static class GearRegistry
                 (header[0] != FileVersion && header[0] != "RGM2" && header[0] != "RGM1"))
             {
                 Plugin.ModLog.LogWarning($"Ignoring unsupported randomized gear registry: {path}");
-                return;
+                return false;
             }
 
-            RandomizedModeState.Active = header[1] == "1";
-            _nextId = Math.Max(FirstGeneratedId, ParseInt(header[2], FirstGeneratedId));
+            _nextId = Math.Max(FirstGeneratedId, ParseInt(header[2]));
+            if (_nextId == int.MaxValue) throw new InvalidDataException("Generated item IDs exhausted.");
 
             for (var i = 1; i < lines.Length; i++)
             {
                 var record = ParseRecord(lines[i], header[0]);
-                if (record != null)
+                if (record == null || Records.ContainsKey(record.Id))
                 {
-                    Records[record.Id] = record;
-                    _nextId = Math.Max(_nextId, record.Id + 1);
+                    throw new InvalidDataException($"Invalid or duplicate gear record on line {i + 1}.");
                 }
+                Records.Add(record.Id, record);
+                _nextId = Math.Max(_nextId, record.Id + 1);
             }
 
             Plugin.Debug($"Loaded {Records.Count} randomized gear records for save slot {slot}.");
+            return true;
         }
         catch (Exception ex)
         {
             Plugin.ModLog.LogError($"Failed to load randomized gear registry for slot {slot}: {ex}");
+            ResetSession();
+            return false;
         }
     }
 
-    internal static void SaveSlot(int slot)
+    internal static bool SaveSlot(int slot)
     {
-        if (slot < 0 || !RandomizedModeState.Active)
+        if (slot < 0)
         {
-            return;
+            return false;
         }
 
         try
@@ -414,15 +450,19 @@ internal static class GearRegistry
             File.WriteAllLines(temporaryPath, lines);
             if (File.Exists(path))
             {
-                File.Delete(path);
+                File.Replace(temporaryPath, path, path + ".bak");
             }
-            File.Move(temporaryPath, path);
-            _loadedSlot = slot;
+            else
+            {
+                File.Move(temporaryPath, path);
+            }
             Plugin.Debug($"Saved {Records.Count} randomized gear records for save slot {slot}.");
+            return true;
         }
         catch (Exception ex)
         {
             Plugin.ModLog.LogError($"Failed to save randomized gear registry for slot {slot}: {ex}");
+            return false;
         }
     }
 
@@ -443,17 +483,6 @@ internal static class GearRegistry
         {
             File.Delete(path);
         }
-    }
-
-    internal static int TryParseSlot(string fileName)
-    {
-        var name = Path.GetFileName(fileName);
-        var match = Regex.Match(name, @"^Savegame[^0-9]*(\d+)", RegexOptions.IgnoreCase);
-        return match.Success &&
-               int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var fileSlot) &&
-               fileSlot > 0
-            ? fileSlot - 1
-            : -1;
     }
 
     private static void ApplyRecord(Equipment equipment, Equipment template, GearRecord record)
@@ -520,7 +549,6 @@ internal static class GearRegistry
 
         equipment.Price = GetSellValue(record);
         equipment.CouponPrice = equipment.Price;
-        equipment.UpgradesTo = equipment.gameObject;
         equipment.UpgradeMaterials = UpgradeEconomy.GetDisplayedMaterials(record);
     }
 
@@ -553,7 +581,7 @@ internal static class GearRegistry
 
     private static void NormalizeRecord(GearRecord record, bool weapon)
     {
-        if (record.SourceEquipmentId <= 0)
+        if (record.SourceEquipmentId < 0)
         {
             record.SourceEquipmentId = record.BaseEquipmentId;
         }
@@ -581,16 +609,20 @@ internal static class GearRegistry
             {
                 record.LegendaryEffect = GearGenerator.RollLegendaryEffect();
             }
-            if (record.RelicEchoEquipmentId <= 0)
-            {
-                record.RelicEchoEquipmentId = RelicEchoCatalog.Roll(weapon);
-            }
+            // The first pass of deserialization still sees the previous game's modes.
+            if (!SaveFileReadPatch.Resolving) EnsureEcho(record, weapon);
         }
         else
         {
             record.LegendaryEffect = LegendaryEffect.None;
             record.RelicEchoEquipmentId = 0;
         }
+    }
+
+    private static void EnsureEcho(GearRecord record, bool weapon)
+    {
+        if (record.Rarity == GearRarity.Legendary && record.RelicEchoEquipmentId <= 0)
+            record.RelicEchoEquipmentId = RelicEchoCatalog.Roll(weapon);
     }
 
     private static Equipment? GetSourceEquipment(GearRecord record)
@@ -606,14 +638,31 @@ internal static class GearRegistry
             : null;
     }
 
+    internal static string DescribeRoll(GearRecord record, int index, bool weapon)
+    {
+        var affix = record.Affixes[index];
+        var roll = record.RollBasisPoints[index];
+        var magnitude = GearBalance.GetMagnitude(affix, record.ItemLevel, roll, weapon);
+        var value = affix is GearAffix.CritChance or GearAffix.CritDamage or GearAffix.HealthPercent
+            or GearAffix.DamageReduction or GearAffix.DamageOverTime or GearAffix.BuffEffect or GearAffix.ShieldEffect
+            ? $"{magnitude * 100f:0.##}%"
+            : Mathf.RoundToInt(magnitude).ToString(CultureInfo.InvariantCulture);
+        var quality = affix == GearAffix.DamageReduction ? "fixed" : $"roll {roll / 100f:0.##}%";
+        var name = affix == GearAffix.HybridOffense ? "Attack & Magic each" : GetAffixName(affix);
+        return $"+{value} {name} ({quality})";
+    }
+
     private static string GetAffixName(GearAffix affix) => affix switch
     {
+        GearAffix.CritChance => "Crit Chance",
+        GearAffix.CritDamage => "Crit Damage",
+        GearAffix.DamageOverTime => "Damage over Time",
+        GearAffix.ManaRegeneration => "Mana Regen",
         GearAffix.HybridOffense => "Attack & Magic (70%)",
         GearAffix.PhysicalDefense => "Physical Defense",
         GearAffix.MagicalDefense => "Magical Defense",
         GearAffix.HealthPercent => "Maximum Health",
         GearAffix.DamageReduction => "Damage Reduction",
-        GearAffix.DamageOverTime => "Poison, Burn & Congeal Damage",
         GearAffix.BuffEffect => "Buff Effect",
         GearAffix.ShieldEffect => "Shield Effect",
         _ => affix.ToString()
@@ -661,7 +710,7 @@ internal static class GearRegistry
         });
     }
 
-    private static GearRecord? ParseRecord(string line, string version)
+    internal static GearRecord? ParseRecord(string line, string version)
     {
         var parts = line.Split('|');
         if ((version == "RGM1" && parts.Length != 8) ||
@@ -676,47 +725,54 @@ internal static class GearRegistry
 
         var record = new GearRecord
         {
-            Id = ParseInt(parts[0], 0),
-            BaseEquipmentId = ParseInt(parts[1], 0),
-            SourceEquipmentId = modern ? ParseInt(parts[2], 0) : ParseInt(parts[1], 0),
-            ItemLevel = GearBalance.ClampItemLevel(ParseInt(parts[modern ? 3 : 2], 1)),
-            Rarity = (GearRarity)ParseInt(parts[modern ? 4 : 3], 0),
-            LegendaryEffect = (LegendaryEffect)ParseInt(parts[modern ? 5 : 4], 0),
-            RelicEchoEquipmentId = version == FileVersion ? ParseInt(parts[6], 0) : 0,
+            Id = ParseInt(parts[0]),
+            BaseEquipmentId = ParseInt(parts[1]),
+            SourceEquipmentId = ParseInt(parts[modern ? 2 : 1]),
+            ItemLevel = GearBalance.ClampItemLevel(ParseInt(parts[modern ? 3 : 2])),
+            Rarity = (GearRarity)ParseInt(parts[modern ? 4 : 3]),
+            LegendaryEffect = (LegendaryEffect)ParseInt(parts[modern ? 5 : 4]),
+            RelicEchoEquipmentId = version == FileVersion ? ParseInt(parts[6]) : 0,
             UpgradeToId = 0,
-            RerollCount = modern ? ParseInt(parts[7 + echoOffset], 0) : 0
+            RerollCount = modern ? ParseInt(parts[7 + echoOffset]) : 0
         };
-        if (record.Id < FirstGeneratedId || record.BaseEquipmentId <= 0)
+        if (record.Id < FirstGeneratedId || record.Id >= int.MaxValue - 1 ||
+            record.BaseEquipmentId <= 0 || record.BaseEquipmentId >= FirstGeneratedId ||
+            record.SourceEquipmentId >= FirstGeneratedId || record.RerollCount < 0 ||
+            !Enum.IsDefined(typeof(GearRarity), record.Rarity) ||
+            !Enum.IsDefined(typeof(LegendaryEffect), record.LegendaryEffect))
         {
             return null;
         }
 
         var affixIndex = modern ? 8 + echoOffset : 6;
         var rollIndex = modern ? 9 + echoOffset : 7;
-        foreach (var value in parts[affixIndex].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var value in parts[affixIndex].Split(','))
         {
-            var parsed = ParseInt(value, 0);
+            var parsed = ParseInt(value);
             if (version == "RGM1" && parsed >= 2)
             {
                 parsed++;
             }
-            record.Affixes.Add((GearAffix)parsed);
+            var affix = (GearAffix)parsed;
+            if (!Enum.IsDefined(typeof(GearAffix), affix) || record.Affixes.Contains(affix)) return null;
+            record.Affixes.Add(affix);
         }
-        foreach (var value in parts[rollIndex].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var value in parts[rollIndex].Split(','))
         {
-            record.RollBasisPoints.Add(ParseInt(value, 10000));
+            var roll = ParseInt(value);
+            if (roll < 8500 || roll > 11500) return null;
+            record.RollBasisPoints.Add(roll);
         }
 
         return record.Affixes.Count == record.RollBasisPoints.Count ? record : null;
     }
 
-    private static int ParseInt(string value, int fallback) =>
-        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? parsed
-            : fallback;
+    private static int ParseInt(string value) =>
+        int.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
 
+    internal static string? TestDirectory { get; set; }
     private static string GetRegistryDirectory() =>
-        Path.Combine(Paths.ConfigPath, "RandomizedGearMode");
+        TestDirectory ?? Path.Combine(Paths.ConfigPath, "RandomizedGearMode");
 
     private static string GetSlotPath(int slot) =>
         Path.Combine(GetRegistryDirectory(), $"slot-{slot}.gear");
@@ -729,7 +785,6 @@ internal static class GearRegistry
             if (world != null)
             {
                 GetWorldCache(world).Remove(pair.Key);
-                world.Referenceables.Remove(pair.Value);
             }
             if (pair.Value != null)
             {
@@ -740,5 +795,7 @@ internal static class GearRegistry
     }
 
     private static Dictionary<int, Referenceable> GetWorldCache(WorldData world) =>
-        (Dictionary<int, Referenceable>)AccessTools.Field(typeof(WorldData), "ReferenceableCache").GetValue(world);
+        ReferenceableCacheField == null
+            ? throw new MissingFieldException(typeof(WorldData).FullName, "ReferenceableCache")
+            : (Dictionary<int, Referenceable>)ReferenceableCacheField.GetValue(world);
 }

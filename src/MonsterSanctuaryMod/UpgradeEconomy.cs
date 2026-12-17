@@ -10,7 +10,8 @@ namespace MonsterSanctuaryMod;
 internal enum UpgradeOperation
 {
     IncreaseRarity,
-    RerollModifiers
+    RerollModifiers,
+    ReplaceModifier
 }
 
 internal static class LegendaryTokenRegistry
@@ -130,7 +131,8 @@ internal static class UpgradeEconomy
     internal static List<ItemQuantity> GetMaterials(GearRecord record, UpgradeOperation operation)
     {
         var result = new List<ItemQuantity>();
-        var materials = GetLevelAppropriateMaterials(record, operation);
+        var materials = GetLevelAppropriateMaterials(record,
+            operation == UpgradeOperation.ReplaceModifier ? UpgradeOperation.RerollModifiers : operation);
         var rarityRank = (int)record.Rarity;
         var typeCount = rarityRank >= (int)GearRarity.Epic ? 2 : 1;
         var quantity = operation == UpgradeOperation.IncreaseRarity
@@ -159,9 +161,9 @@ internal static class UpgradeEconomy
     }
 
     internal static int GetGoldFee(GearRecord record, UpgradeOperation operation) =>
-        operation == UpgradeOperation.RerollModifiers
-            ? 100 + record.ItemLevel * 15 + (int)record.Rarity * 75
-            : 0;
+        operation == UpgradeOperation.IncreaseRarity ? 0 :
+            (100 + record.ItemLevel * 15 + (int)record.Rarity * 75) *
+            (operation == UpgradeOperation.ReplaceModifier ? 2 : 1);
 
     internal static bool CanAfford(
         GearRecord record,
@@ -182,12 +184,20 @@ internal static class UpgradeEconomy
             return false;
         }
 
-        foreach (var cost in GetMaterials(record, operation))
+        var costs = GetMaterials(record, operation);
+        if (costs.Count == 0 || (record.Rarity == GearRarity.Epic &&
+            operation == UpgradeOperation.IncreaseRarity && LegendaryTokenRegistry.Token == null))
+        {
+            reason = "Required upgrade materials are unavailable.";
+            return false;
+        }
+        foreach (var cost in costs)
         {
             var item = cost.Item?.GetComponent<BaseItem>();
             if (item == null)
             {
-                continue;
+                reason = "A required upgrade material could not be loaded.";
+                return false;
             }
 
             var owned = player.Inventory.GetItemQuantity(item, 0);
@@ -277,8 +287,13 @@ internal static class LegendaryTokenDrops
 {
     private static int _combatSequence;
     private static int _rewardedSequence = -1;
+    private static bool _addingReward;
 
-    internal static void BeginCombat() => _combatSequence++;
+    internal static void BeginCombat()
+    {
+        _combatSequence++;
+        _addingReward = false;
+    }
 
     internal static float GetDropChance(int encounterLevel, bool champion)
     {
@@ -288,7 +303,10 @@ internal static class LegendaryTokenDrops
 
     internal static void TryAddReward(List<InventoryItem> rareItems)
     {
-        if (!RandomizedModeState.Active || _rewardedSequence == _combatSequence)
+        if (!RandomizedModeState.Active ||
+            _addingReward ||
+            rareItems == null ||
+            _rewardedSequence == _combatSequence)
         {
             return;
         }
@@ -301,7 +319,8 @@ internal static class LegendaryTokenDrops
         }
 
         var chance = GetDropChance(GearGenerator.GetCombatItemLevel(combat), encounter.IsChampion);
-        if (UnityEngine.Random.value > chance)
+        _rewardedSequence = _combatSequence;
+        if (UnityEngine.Random.value >= chance)
         {
             return;
         }
@@ -312,8 +331,15 @@ internal static class LegendaryTokenDrops
             return;
         }
 
-        _rewardedSequence = _combatSequence;
-        combat.AddRewardItem(rareItems, token, 1, 0);
+        _addingReward = true;
+        try
+        {
+            combat.AddRewardItem(rareItems, token, 1, 0);
+        }
+        finally
+        {
+            _addingReward = false;
+        }
         Plugin.Debug($"Legendary Upgrade Token dropped at {chance:P1} chance.");
     }
 }

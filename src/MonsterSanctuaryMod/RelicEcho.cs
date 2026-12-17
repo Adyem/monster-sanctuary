@@ -127,7 +127,7 @@ internal static class RelicEchoCatalog
         Plugin.ModLog.LogInfo($"Relic Echo validation passed ({weapons} weapon and {accessories} accessory donors)." );
     }
 
-    private static List<Equipment> GetRelics() =>
+    internal static List<Equipment> GetRelics() =>
         GameController.Instance?.WorldData?.Referenceables
             .OfType<Equipment>()
             .Where(relic => relic != null && relic.IsRelic && relic.UpgradesTo == null &&

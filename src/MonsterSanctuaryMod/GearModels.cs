@@ -89,6 +89,7 @@ internal static class RandomizedModeState
     internal const string SaveMarker = "Adyem.RandomizedGearMode";
 
     internal static bool Active { get; set; }
+    internal static bool PendingLoadedMode { get; set; }
     internal static bool PendingNewGameSelection { get; set; }
     internal static bool BypassInventoryRandomization { get; set; }
     internal static bool BypassRewardRandomization { get; set; }
