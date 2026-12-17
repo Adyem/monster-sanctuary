@@ -12,6 +12,7 @@
 !/src/MonsterSanctuaryMod/*.csproj
 !/scripts/
 !/scripts/*.ps1
+/scripts/prepare-save-load-test.ps1
 
 # Keep build output and installed loader/plugin files local.
 /bin/
