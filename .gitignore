@@ -14,12 +14,30 @@
 !/scripts/*.ps1
 /scripts/prepare-save-load-test.ps1
 
-# Keep build output and installed loader/plugin files local.
-/bin/
-/obj/
+# Installed game, runtime, loader and generated plugin files
+/Monster Sanctuary_Data/
+/MonoBleedingEdge/
 /BepInEx/
 /doorstop_config.ini
 /.doorstop_version
-/winhttp.dll
+*.exe
+*.dll
+*.pdb
+bin/
+obj/
+/dist/
+*.zip
+
+# Local saves, exports, practice copies and test recordings
+/test-data/
+/tmp/
+menu-review/
+Savegame*.dat*
+*.gear
+*.gear.*
+*.bak*
+*.log
 /output_log.txt
-/LogOutput.log
+*.png
+*.mp4
+*.mkv

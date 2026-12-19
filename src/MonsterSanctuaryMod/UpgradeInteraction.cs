@@ -5,7 +5,7 @@ using HarmonyLib;
 
 namespace MonsterSanctuaryMod;
 
-internal static class UpgradeInteraction
+internal static partial class UpgradeInteraction
 {
     private static UpgradeMenu? _menu;
     private static MenuList? _itemList;
@@ -50,11 +50,22 @@ internal static class UpgradeInteraction
             var operations = Operations(record.Rarity);
             var options = operations.Select(operation => operation switch
             {
-                UpgradeOperation.IncreaseRarity => $"Increase to {record.Rarity + 1} ({UpgradeEconomy.DescribeCost(record, operation)})",
-                UpgradeOperation.ReplaceModifier => "Inspect / replace one modifier",
-                _ => $"Reroll all ({UpgradeEconomy.DescribeCost(record, operation)})"
-            }).Append("Cancel").ToArray();
-            OpenChoice("Modify Randomized Gear", selection => OnActionSelected(operations, selection), options);
+                UpgradeOperation.IncreaseRarity => $"{Text.Increase}: {GearTerms.Current.Rank(record.Rarity + 1)}",
+                UpgradeOperation.ReplaceModifier => Text.Inspect,
+                _ => Text.Reroll
+            }).Append(Text.Forge).ToList();
+            if (record.Affixes.Count > 1) options.Add(Text.Protect);
+            var attuneIndex = options.Count;
+            if (record.Rarity == GearRarity.Legendary) options.Add(Text.Attune);
+            options.Add(Text.Cancel);
+            OpenChoice(GearText.Current.Mode, selection =>
+            {
+                if (selection == attuneIndex && selection < options.Count - 1)
+                    ChooseSet(equipment, record);
+                else if (selection == operations.Count + 1 && selection < attuneIndex)
+                    ProtectRolls(equipment, record);
+                else OnActionSelected(operations, selection);
+            }, options.ToArray());
         }
         catch (Exception exception)
         {
@@ -72,22 +83,21 @@ internal static class UpgradeInteraction
             return string.Empty;
         }
 
-        if (record.Rarity == GearRarity.Legendary)
+        var reroll = $"{Text.Reroll}: {UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers)}";
+        if (record.LegendaryEffect != LegendaryEffect.None)
+            return GearRegistry.PowerTooltip(record.LegendaryEffect) + "\n" + reroll;
+        if (record.Rarity == GearRarity.Legendary) return $"{Text.Keep}\n{reroll}   /   {Text.Inspect}";
+        var target = record.Rarity + 1;
+        if (target > GearProgression.Current)
+            return $"{GearTerms.Current.Rank(target)} (T{UpgradeEconomy.MaterialTier(target)}) - {Text.Need}: {GearProgression.Requirement(target)}\n{reroll}";
+        var bonus = Text.Bonus;
+        if (record.Rarity == GearRarity.Epic)
         {
-            return "Maximum rarity. Inspect rolls, replace one modifier or reroll all five. Your Legendary power stays the same.\n\n" +
-                   "Reroll cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers);
+            bonus += " " + Text.Power;
+            if (GameModeManager.Instance?.RelicMode == true) bonus += " " + Text.Echo;
         }
-
-        return $"Increase rarity to {record.Rarity + 1}. The item keeps every current modifier and roll, then gains one new modifier." +
-               (record.Rarity == GearRarity.Epic
-                   ? " Reaching Legendary also grants a triggered Legendary power and requires a Legendary Upgrade Token." +
-                     (GameModeManager.Instance?.RelicMode == true
-                         ? " Because Relics of Chaos is active, it also gains one compatible Relic Echo."
-                         : string.Empty)
-                   : string.Empty) +
-               "\n\nRarity cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.IncreaseRarity) +
-               "\nReroll cost: " + UpgradeEconomy.DescribeCost(record, UpgradeOperation.RerollModifiers) +
-               "\nSelect to inspect or replace one modifier.";
+        return $"{GearTerms.Current.Rank(target)} (T{UpgradeEconomy.MaterialTier(target)}): {bonus}\n" +
+            $"{Text.Increase}: {UpgradeEconomy.DescribeCost(record, UpgradeOperation.IncreaseRarity)}   /   {reroll}";
     }
 
     internal static List<UpgradeOperation> Operations(GearRarity rarity)
@@ -102,35 +112,43 @@ internal static class UpgradeInteraction
     private static void OnActionSelected(List<UpgradeOperation> operations, int selection)
     {
         var equipment = _equipment;
-        if (selection < 0 || selection >= operations.Count || equipment == null ||
+        if (selection < 0 || selection > operations.Count || equipment == null ||
             !GearRegistry.TryGetRecord(equipment, out var record))
         {
             Finish();
             return;
         }
 
+        if (selection == operations.Count)
+        {
+            OpenForge(equipment, record);
+            return;
+        }
         var operation = operations[selection];
+        if (operation == UpgradeOperation.IncreaseRarity && record.Rarity >= GearProgression.Current)
+        {
+            ForgeMessage($"{Text.Need}: {GearProgression.Requirement(record.Rarity + 1)}");
+            return;
+        }
         if (operation != UpgradeOperation.ReplaceModifier)
         {
-            Apply(operation, null);
+            ConfirmChange(equipment, record, operation, null, operation == UpgradeOperation.IncreaseRarity
+                ? $"{Text.Increase}: {GearTerms.Current.Rank(record.Rarity + 1)}?"
+                : $"{Text.Reroll}?");
             return;
         }
 
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
         var options = record.Affixes.Select((_, i) => GearRegistry.DescribeRoll(record, i, weapon))
-            .Append("Cancel").ToArray();
-        OpenChoice("Inspect rolls (85-115%)", index =>
+            .Append(Text.Cancel).ToArray();
+        OpenChoice(Text.Inspect + " (85-115%)", index =>
         {
             if (index < 0 || index >= record.Affixes.Count)
             {
                 Finish();
                 return;
             }
-            OpenChoice("Replace " + options[index] + "?", choice =>
-            {
-                if (choice == 1) Apply(operation, index);
-                else Finish();
-            }, "Cancel", "Replace (" + UpgradeEconomy.DescribeCost(record, operation) + ")");
+            ConfirmChange(equipment, record, operation, index, $"{Text.Replace}: {options[index]}?");
         }, options);
     }
 
@@ -164,54 +182,126 @@ internal static class UpgradeInteraction
         ClearSelection();
     }
 
-    private static void Apply(UpgradeOperation operation, int? index)
+    private static int ProtectedCount(int mask)
     {
-        try
-        {
-            if (RandomizedModeState.Active && _equipment != null &&
-                GearRegistry.TryGetRecord(_equipment, out var record))
-                Modify(_equipment, record, operation, index);
-        }
-        finally
-        {
-            Finish();
-        }
+        var count = 0;
+        for (; mask > 0; mask &= mask - 1) count++;
+        return count;
     }
 
-    private static void Modify(Equipment equipment, GearRecord record, UpgradeOperation operation, int? index)
+    private static void ProtectRolls(Equipment item, GearRecord record)
     {
-        if (!UpgradeEconomy.CanAfford(record, operation, out var reason))
+        var snapshot = GearRegistry.SerializeRecord(record);
+        var weapon = item.Type == Equipment.EquipmentType.Weapon;
+        var count = record.Affixes.Count;
+        var mask = 0;
+        const UpgradeOperation operation = UpgradeOperation.RerollModifiers;
+        void Choose()
         {
-            PopupController.Instance?.ShowMessage("Cannot Modify Gear", reason, null);
+            var kept = ProtectedCount(mask);
+            var fee = UpgradeEconomy.GetGoldFee(record, operation, kept);
+            var labels = record.Affixes.Select((_, i) =>
+                ((mask & (1 << i)) != 0 ? "[L] " : "") + GearRegistry.DescribeRoll(record, i, weapon)).ToList();
+            if (kept > 0) labels.Add($"{Text.Reroll} ({count - kept}): {fee} {Text.Gold}");
+            labels.Add(Text.Cancel);
+            OpenChoice($"{Text.Protect} ({kept}/{count - 1})", index =>
+            {
+                if (index < 0 || index >= labels.Count - 1) { Finish(); return; }
+                if (!RandomizedModeState.Active || _equipment != item || item == null ||
+                    !GearRegistry.TryGetRecord(item, out var current) || current != record ||
+                    GearRegistry.SerializeRecord(current) != snapshot)
+                {
+                    ForgeMessage(Text.Changed);
+                    return;
+                }
+                if (index == count)
+                {
+                    ConfirmChange(item, record, operation, null, $"{Text.Protect}: [L] {kept}/{count}?", mask);
+                    return;
+                }
+                var next = mask ^ (1 << index);
+                if (next != (1 << count) - 1) mask = next;
+                Choose();
+            }, labels.ToArray());
+        }
+        Choose();
+    }
+
+    private static void ConfirmChange(Equipment item, GearRecord original, UpgradeOperation operation, int? index, string title,
+        int protectedMask = 0)
+    {
+        var kept = ProtectedCount(protectedMask);
+        var cost = UpgradeEconomy.DescribeCost(original, operation, kept);
+        var snapshot = GearRegistry.SerializeRecord(original);
+        OpenChoice(title, choice =>
+        {
+            if (choice != 1) { Finish(); return; }
+            if (!RandomizedModeState.Active || item == null || _equipment != item ||
+                !GearRegistry.TryGetRecord(item, out var record) || record != original ||
+                GearRegistry.SerializeRecord(record) != snapshot || UpgradeEconomy.DescribeCost(record, operation, kept) != cost)
+            {
+                ForgeMessage(Text.Changed);
+                return;
+            }
+            try { Modify(item, record, operation, index, protectedMask); }
+            finally { Finish(); }
+        }, Text.Cancel, $"{Text.Spend}: {cost}");
+    }
+
+    private static void Modify(Equipment equipment, GearRecord record, UpgradeOperation operation, int? index, int protectedMask)
+    {
+        var kept = ProtectedCount(protectedMask);
+        if (!UpgradeEconomy.CanAfford(record, operation, out var reason, kept))
+        {
+            ForgeMessage(reason, Text.Failed);
             return;
         }
 
         // Capture the pre-upgrade price. Increasing rarity and rerolling both
         // change fields used to derive the deterministic material selection.
         var materialCost = UpgradeEconomy.GetMaterials(record, operation);
-        var goldCost = UpgradeEconomy.GetGoldFee(record, operation);
+        var goldCost = UpgradeEconomy.GetGoldFee(record, operation, kept);
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
         var previous = index.HasValue ? GearRegistry.DescribeRoll(record, index.Value, weapon) : "";
         var completed = operation == UpgradeOperation.IncreaseRarity
             ? GearRegistry.IncreaseRarity(equipment, out _)
-            : GearRegistry.RerollModifiers(equipment, index);
+            : GearRegistry.RerollModifiers(equipment, index, protectedMask);
         if (!completed)
         {
-            PopupController.Instance?.ShowMessage("Cannot Modify Gear", "This item cannot be modified.", null);
+            ForgeMessage(Text.Failed, GearText.Current.Mode);
             return;
         }
 
         UpgradeEconomy.Consume(materialCost, goldCost);
-        RecalculateOwners(equipment);
+        GearJournal.Current.Record(record);
+        var returned = ReturnIncompatible(equipment);
+        if (!returned) RecalculateOwners(equipment);
         PlayUpgradeSound();
-        RefreshMenu();
+        RefreshMenu(returned ? equipment : null);
 
         var result = index.HasValue
-            ? $"Removed {previous}\nGained {GearRegistry.DescribeRoll(record, index.Value, weapon)}"
+            ? $"{previous}\n-> {GearRegistry.DescribeRoll(record, index.Value, weapon)}"
             : operation == UpgradeOperation.IncreaseRarity
-                ? $"Now {record.Rarity}\nGained {GearRegistry.DescribeRoll(record, record.Affixes.Count - 1, weapon)}"
-                : $"Rerolled all {record.Affixes.Count} modifiers. Item level, rarity and powers were preserved.";
-        PopupController.Instance?.ShowMessage("Gear Modified", result, null);
+                ? RarityResult(record, weapon)
+                : $"{Text.Reroll}: {record.Affixes.Count}\n{Text.Keep}";
+        if (kept != 0)
+            result = string.Join("\n", record.Affixes.Select((_, i) =>
+                ((protectedMask & (1 << i)) != 0 ? "[L] " : "-> ") + GearRegistry.DescribeRoll(record, i, weapon)));
+        if (returned) result += "\n" + Text.Returned;
+        if (operation == UpgradeOperation.IncreaseRarity)
+        {
+            var wearers = RelicEchoCatalog.Wearers(equipment);
+            if (wearers.Length != 0) result += "\n" + wearers;
+        }
+        ForgeMessage(result, Text.Modified);
+    }
+
+    internal static string RarityResult(GearRecord record, bool weapon)
+    {
+        var result = GearRegistry.TooltipHeader(record) + "\n" +
+            GearRegistry.DescribeRoll(record, record.Affixes.Count - 1, weapon);
+        var details = GearRegistry.PowerDetails(record);
+        return details.Length == 0 ? result : result + "\n" + details;
     }
 
     private static Equipment? ResolveEquipment(MenuListItem menuItem) =>
@@ -221,6 +311,30 @@ internal static class UpgradeInteraction
             InventoryItem inventoryItem => inventoryItem.Equipment,
             _ => null
         };
+
+    // Validate after the roll, never while choosing its donor. Native Unequip
+    // recalculates stats and EquipmentReturnPatch preserves the owned instance.
+    internal static bool ReturnIncompatible(Equipment? changed = null)
+    {
+        var player = PlayerController.Instance;
+        if (!RandomizedModeState.Active || player?.Inventory == null || player.Monsters == null) return false;
+        var returned = false;
+        foreach (var monster in player.Monsters.AllMonster.ToArray())
+        {
+            if (monster == null || !monster.BelongsToPlayer || monster.Equipment == null) continue;
+            var slots = monster.Equipment.Equipment;
+            if (slots == null) continue;
+            for (var i = 0; i < slots.Length; i++)
+            {
+                var piece = slots[i];
+                if (piece == null || (changed != null && piece != changed) ||
+                    !GearRegistry.IsGenerated(piece) || piece.CanEquip(monster)) continue;
+                monster.Equipment.Unequip((EquipmentManager.EquipmentSlot)i);
+                returned = true;
+            }
+        }
+        return returned;
+    }
 
     private static void RecalculateOwners(Equipment equipment)
     {
@@ -245,7 +359,7 @@ internal static class UpgradeInteraction
         }
     }
 
-    private static void RefreshMenu()
+    private static void RefreshMenu(Equipment? returned = null)
     {
         if (_menu == null)
         {
@@ -254,6 +368,17 @@ internal static class UpgradeInteraction
 
         AccessTools.Method(typeof(UpgradeMenu), "UpdateMenuList")?.Invoke(_menu, null);
         _menu.PagedItemList?.ValidateCurrentSelected();
+        if (returned != null)
+        {
+            var inventory = PlayerController.Instance.Inventory;
+            var bag = returned.Type == Equipment.EquipmentType.Weapon ? inventory.Weapons : inventory.Accessories;
+            var entry = bag.FirstOrDefault(e => e.Equipment == returned);
+            if (entry != null) _menu.PagedItemList?.SelectDisplayable(entry, false);
+        }
+        // A rebuilt list can retain its row index without raising a hover event.
+        var row = _menu.ItemList?.CurrentSelected;
+        if (row != null && ResolveEquipment(row) is Equipment selected && GearRegistry.IsGenerated(selected))
+            AccessTools.Method(typeof(UpgradeMenu), "OnItemHovered").Invoke(_menu, new object[] { row });
     }
 
     private static void ClearSelection()

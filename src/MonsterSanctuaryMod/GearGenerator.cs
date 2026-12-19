@@ -11,7 +11,40 @@ internal static class GearGenerator
     private static int _randomSeed;
     private static bool _convertingExistingEquipment;
 
-    internal static Equipment Generate(Equipment original, int itemLevel, GearSource source)
+    internal static PowerPool PoolOf(LegendaryEffect power) => power switch
+    {
+        LegendaryEffect.CrownBreaker or LegendaryEffect.Plaguebearer or LegendaryEffect.PerfectForm => PowerPool.Champion,
+        LegendaryEffect.Attrition or LegendaryEffect.SecondWind or LegendaryEffect.Unbroken => PowerPool.Arena,
+        _ => PowerPool.Standard
+    };
+
+    private static readonly LegendaryEffect[][] Powers = Enum.GetValues(typeof(PowerPool)).Cast<PowerPool>()
+        .Select(pool => Enum.GetValues(typeof(LegendaryEffect)).Cast<LegendaryEffect>()
+            .Where(p => p != LegendaryEffect.None && PoolOf(p) == pool).ToArray()).ToArray();
+
+    internal static Equipment? GeneratePrize(int level, GearRarity rarity, bool arena, int arenaGain = 0, int trialTier = 0,
+        LegendaryEffect focus = LegendaryEffect.None)
+    {
+        var world = GameController.Instance?.WorldData;
+        if (world == null) return null;
+        var pool = GetSafeTemplates(world).Where(e => !GearRegistry.IsGenerated(e) &&
+            e.ID < GearRegistry.FirstGeneratedId && !e.OnlyFamiliars && !e.OnlyUnshifted &&
+            e.MonsterTypeRestriction == EMonsterType.None).ToList();
+        if (pool.Count == 0) return null;
+        var random = GearSeed.Next(RollStream.Prize);
+        if (GearSeed.Enabled) pool.Sort((a, b) => a.ID.CompareTo(b.ID));
+        var power = LegendaryEffect.None;
+        if (rarity == GearRarity.Legendary)
+            power = arena ? ArenaMilestones.Pick(random, Powers[(int)PowerPool.Arena], arenaGain, GearJournal.Current)
+                : ChampionFocus.Pick(random, trialTier, focus);
+        var gear = Generate(pool[random.Next(pool.Count)], level, GearSource.Combat, rarity, power, random,
+            arena ? arenaGain : 0, arena ? 0 : trialTier);
+        return GearRegistry.IsGenerated(gear) ? gear : null;
+    }
+
+    internal static Equipment Generate(Equipment original, int itemLevel, GearSource source,
+        GearRarity? prize = null, LegendaryEffect prizePower = LegendaryEffect.None, System.Random? prizeRandom = null,
+        int arenaGain = 0, int trialTier = 0)
     {
         if (GearRegistry.IsGenerated(original) || original.IsRelic)
         {
@@ -25,27 +58,31 @@ internal static class GearGenerator
             return original;
         }
 
-        var random = GetRandom();
+        var random = prizeRandom ?? GearSeed.Next(RollStream.Loot);
         var level = GearBalance.ClampItemLevel(itemLevel);
-        var rarity = GearBalance.RollRarity(level, random);
-        var affixes = RollAffixes(template.Type == Equipment.EquipmentType.Weapon, rarity, random);
-        var rolls = affixes.Select(_ => random.Next(8500, 11501)).ToList();
+        var rarity = GearProgression.Limit(prize ?? GearBalance.RollRarity(level, random));
+        var sourceItem = original.GetBaseEquipment() ?? original;
+        var affixes = RollAffixes(template.Type == Equipment.EquipmentType.Weapon, rarity, random, sourceItem.name);
+        var minimum = trialTier > 0 ? ChampionTrials.MinimumRoll(trialTier) : ArenaMilestones.MinimumRoll(arenaGain, rarity);
+        var rolls = affixes.Select(_ => random.Next(minimum, 11501)).ToList();
         var legendary = rarity == GearRarity.Legendary
-            ? (LegendaryEffect)random.Next(1, Enum.GetValues(typeof(LegendaryEffect)).Length)
+            ? prizePower != LegendaryEffect.None ? prizePower : RollLegendaryEffect(random)
             : LegendaryEffect.None;
         var relicEcho = rarity == GearRarity.Legendary
-            ? RelicEchoCatalog.Roll(template.Type == Equipment.EquipmentType.Weapon)
+            ? RelicEchoCatalog.Roll(template.Type == Equipment.EquipmentType.Weapon, random)
             : 0;
 
         var record = GearRegistry.AddRecord(
             template.ID,
-            original.GetBaseEquipment()?.ID ?? original.ID,
+            sourceItem.ID,
             level,
             rarity,
             legendary,
             relicEcho,
             affixes,
             rolls);
+        record.AwaitingDelivery = LootFilter.Current != null && source != GearSource.Migration && source != GearSource.Vendor;
+        record.Set = GearSets.Roll(rarity, source, GameController.Instance?.CurrentSceneName, random);
         var generated = GearRegistry.GetOrCreateEquipment(record.Id);
         if (generated == null)
         {
@@ -65,7 +102,15 @@ internal static class GearGenerator
 
     internal static int GetCombatItemLevel(CombatController controller)
     {
-        var encounterLevel = controller.CurrentEncounter?.Level ?? 0;
+        var encounter = controller.CurrentEncounter;
+        // The player can level up between spawning enemies and receiving loot.
+        var spawned = PostgameScaling.SpawnedLevel(encounter);
+        if (spawned > 0) return GearBalance.ClampItemLevel(spawned);
+        // Variable-level encounters dereference the current map entry inside
+        // Level. During a transition, prefer the enemies actually fought.
+        var encounterLevel = encounter != null && encounter.PredefinedMonsters != null &&
+            (!encounter.IsVariableLevelEncounter || PlayerController.Instance?.Minimap?.CurrentEntry != null)
+            ? encounter.Level : 0;
         if (encounterLevel > 0)
         {
             return GearBalance.ClampItemLevel(encounterLevel);
@@ -90,7 +135,10 @@ internal static class GearGenerator
         }
 
         var encounterLevels = UnityEngine.Object.FindObjectsOfType<MonsterEncounter>()
-            .Where(encounter => encounter != null && !encounter.IsOnlineBattle)
+            // Variable encounters need a minimap entry even when their
+            // predefined config contains a fallback level.
+            .Where(encounter => encounter != null && !encounter.IsOnlineBattle &&
+                encounter.PredefinedMonsters != null && !encounter.IsVariableLevelEncounter)
             .Select(encounter => encounter.Level)
             .Where(level => level > 0)
             .OrderBy(level => level)
@@ -164,20 +212,26 @@ internal static class GearGenerator
             .Cast<LegendaryEffect>()
             .Where(effect => effect != LegendaryEffect.None)
             .ToList();
-        if (effects.Count != 17 ||
+        if (effects.Count != 61 || Powers[0].Length != 55 || Powers[1].Length != 3 || Powers[2].Length != 3 ||
+            (int)LegendaryEffect.Shatterpoint != 57 || (int)LegendaryEffect.WildCharge != 58 ||
+            (int)LegendaryEffect.PackLeader != 50 ||
+            (int)LegendaryEffect.Unbroken != 31 ||
+            (int)LegendaryEffect.SteadyHand != 25 ||
+            (int)LegendaryEffect.CrownBreaker != 26 || (int)LegendaryEffect.Attrition != 29 ||
+            (int)LegendaryEffect.OpeningGambit != 17 ||
             (int)LegendaryEffect.BarrierBloom != 1 ||
             (int)LegendaryEffect.InspiringAegis != 7 ||
             effects.Select((effect, index) => (int)effect == index + 1).Any(valid => !valid) ||
-            effects.Any(effect => string.IsNullOrWhiteSpace(GearRegistry.GetLegendaryDescription(effect))))
+            effects.Any(effect => string.IsNullOrWhiteSpace(PowerText.For("English", effect).Effect)))
         {
             throw new InvalidOperationException(
-                "Legendary effect validation failed: expected 17 described effects with stable legacy IDs.");
+                "Legendary effect validation failed: expected 55 standard and six prize powers with stable legacy IDs.");
         }
 
         if (logResult)
         {
             Plugin.ModLog.LogInfo(
-                "Legendary effect validation passed (17 described powers; legacy effect IDs preserved)." );
+                $"Legendary effect validation passed ({effects.Count} described powers; legacy effect IDs preserved).");
         }
     }
 
@@ -191,7 +245,7 @@ internal static class GearGenerator
 
         var coreOffenseCount = affixes.Count(IsOffensiveAffix);
         if ((weapon && coreOffenseCount != 1) ||
-            (!weapon && (coreOffenseCount != 0 || affixes.Contains(GearAffix.DamageOverTime))))
+            affixes.Any(a => !IsAllowedForEquipment(a, weapon)))
         {
             throw new InvalidOperationException($"Invalid {(weapon ? "weapon" : "accessory")} damage-affix allocation.");
         }
@@ -341,14 +395,14 @@ internal static class GearGenerator
 
     internal static void AddRarityAffix(GearRecord record, bool weapon)
     {
-        var random = GetRandom();
+        var random = GearSeed.Next(RollStream.Craft);
         var available = Candidates(record, weapon, false);
         if (available.Count == 0)
         {
             return;
         }
 
-        var affix = available[random.Next(available.Count)];
+        var affix = GearFamilies.Pick(available, GearRegistry.GetSourceEquipment(record)?.name, random);
         record.Affixes.Add(affix);
         record.RollBasisPoints.Add(random.Next(8500, 11501));
     }
@@ -359,35 +413,68 @@ internal static class GearGenerator
                 IsAllowedForEquipment(affix, weapon) && !record.Affixes.Contains(affix))
             .ToList();
 
-    internal static bool ReplaceAffix(GearRecord record, bool weapon, int index)
+    internal static List<GearAffix> ReplacementOptions(GearRecord record, bool weapon, int index)
     {
         if (index < 0 || index >= record.Affixes.Count ||
-            record.RollBasisPoints.Count != record.Affixes.Count) return false;
+            record.RollBasisPoints.Count != record.Affixes.Count) return new List<GearAffix>();
 
         // A weapon's attack slot can change profile but cannot become a utility slot.
-        var available = Candidates(record, weapon, IsOffensiveAffix(record.Affixes[index]));
+        return Candidates(record, weapon, IsOffensiveAffix(record.Affixes[index]));
+    }
+
+    internal static bool ReplaceAffix(GearRecord record, bool weapon, int index)
+    {
+        var available = ReplacementOptions(record, weapon, index);
         if (available.Count == 0) return false;
-        var random = GetRandom();
-        record.Affixes[index] = available[random.Next(available.Count)];
+        var random = GearSeed.Next(RollStream.Craft);
+        record.Affixes[index] = GearFamilies.Pick(available, GearRegistry.GetSourceEquipment(record)?.name, random);
         record.RollBasisPoints[index] = random.Next(8500, 11501);
+        record.RerollCount++;
+        return true;
+    }
+
+    internal static bool RerollUnlocked(GearRecord record, bool weapon, int protectedMask)
+    {
+        var count = record.Affixes.Count;
+        if (count != GearBalance.GetAffixCount(record.Rarity) || count != record.RollBasisPoints.Count ||
+            protectedMask <= 0 || protectedMask >= (1 << count) - 1 ||
+            record.Affixes.Distinct().Count() != count || record.Affixes.Any(a => !IsAllowedForEquipment(a, weapon)) ||
+            record.Affixes.Count(IsOffensiveAffix) != (weapon ? 1 : 0)) return false;
+
+        // Keep the entire original list out of the replacement pool. A discarded
+        // modifier must not reappear in another slot during this craft.
+        var utility = Candidates(record, weapon, false);
+        var offense = Candidates(record, weapon, true);
+        var family = GearRegistry.GetSourceEquipment(record)?.name;
+        var random = GearSeed.Next(RollStream.Craft);
+        for (var i = 0; i < count; i++)
+        {
+            if ((protectedMask & (1 << i)) != 0) continue;
+            var available = IsOffensiveAffix(record.Affixes[i]) ? offense : utility;
+            var replacement = GearFamilies.Pick(available, family, random);
+            available.Remove(replacement);
+            record.Affixes[i] = replacement;
+            record.RollBasisPoints[i] = random.Next(8500, 11501);
+        }
         record.RerollCount++;
         return true;
     }
 
     internal static void RerollAffixes(GearRecord record, bool weapon)
     {
-        var random = GetRandom();
+        var random = GearSeed.Next(RollStream.Craft);
         record.Affixes.Clear();
         record.RollBasisPoints.Clear();
-        record.Affixes.AddRange(RollAffixes(weapon, record.Rarity, random));
+        record.Affixes.AddRange(RollAffixes(weapon, record.Rarity, random, GearRegistry.GetSourceEquipment(record)?.name));
         record.RollBasisPoints.AddRange(record.Affixes.Select(_ => random.Next(8500, 11501)));
         record.RerollCount++;
     }
 
-    internal static LegendaryEffect RollLegendaryEffect()
+    internal static LegendaryEffect RollLegendaryEffect(System.Random? random = null, PowerPool pool = PowerPool.Standard)
     {
-        var random = GetRandom();
-        return (LegendaryEffect)random.Next(1, Enum.GetValues(typeof(LegendaryEffect)).Length);
+        random ??= GearSeed.Next(RollStream.Craft);
+        var choices = Powers[(int)pool];
+        return choices[random.Next(choices.Length)];
     }
 
     internal static void NormalizeAffixes(GearRecord record, bool weapon)
@@ -411,7 +498,7 @@ internal static class GearGenerator
         }
         else if (offensive.Count == 0)
         {
-            var profile = (GearAffix)GetRandom().Next(
+            var profile = (GearAffix)GearSeed.Next(RollStream.Craft).Next(
                 (int)GearAffix.Attack,
                 (int)GearAffix.HybridOffense + 1);
             if (record.Affixes.Count >= capacity)
@@ -423,7 +510,7 @@ internal static class GearGenerator
             else
             {
                 record.Affixes.Insert(0, profile);
-                record.RollBasisPoints.Insert(0, GetRandom().Next(8500, 11501));
+                record.RollBasisPoints.Insert(0, GearSeed.Next(RollStream.Craft).Next(8500, 11501));
             }
         }
         else if (offensive.Count > 1)
@@ -465,7 +552,7 @@ internal static class GearGenerator
         }
     }
 
-    private static List<GearAffix> RollAffixes(bool weapon, GearRarity rarity, System.Random random)
+    internal static List<GearAffix> RollAffixes(bool weapon, GearRarity rarity, System.Random random, string? family = null)
     {
         var available = Enum.GetValues(typeof(GearAffix))
             .Cast<GearAffix>()
@@ -476,32 +563,31 @@ internal static class GearGenerator
 
         if (weapon)
         {
-            var offensive = (GearAffix)random.Next(
-                (int)GearAffix.Attack,
-                (int)GearAffix.HybridOffense + 1);
+            var offensive = GearFamilies.Pick(available.Where(IsOffensiveAffix).ToList(), family, random);
             result.Add(offensive);
             available.RemoveAll(IsOffensiveAffix);
         }
 
         while (result.Count < count && available.Count > 0)
         {
-            var index = random.Next(available.Count);
-            result.Add(available[index]);
-            available.RemoveAt(index);
+            var affix = GearFamilies.Pick(available, family, random);
+            result.Add(affix);
+            available.Remove(affix);
         }
 
         return result;
     }
 
-    private static bool IsOffensiveAffix(GearAffix affix) =>
+    internal static bool IsOffensiveAffix(GearAffix affix) =>
         affix == GearAffix.Attack ||
         affix == GearAffix.Magic ||
         affix == GearAffix.HybridOffense;
 
     private static bool IsAllowedForEquipment(GearAffix affix, bool weapon) =>
-        weapon || (!IsOffensiveAffix(affix) && affix != GearAffix.DamageOverTime);
+        weapon || (!IsOffensiveAffix(affix) && affix is not (GearAffix.DamageOverTime or GearAffix.Lifesteal
+            or GearAffix.FirstHitDamage or GearAffix.NonCritDamage));
 
-    private static System.Random GetRandom()
+    internal static System.Random Unseeded()
     {
         var gameSeed = GameModeManager.Instance?.Seed ?? 0;
         if (_random == null || _randomSeed != gameSeed)

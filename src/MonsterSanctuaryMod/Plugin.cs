@@ -2,6 +2,8 @@ using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
+[assembly: System.Reflection.AssemblyVersion(MonsterSanctuaryMod.Plugin.ModVersion)]
+[assembly: System.Reflection.AssemblyFileVersion(MonsterSanctuaryMod.Plugin.ModVersion)]
 namespace MonsterSanctuaryMod;
 
 [BepInPlugin(ModGuid, ModName, ModVersion)]
@@ -9,7 +11,8 @@ public sealed class Plugin : BaseUnityPlugin
 {
     private const string ModGuid = "com.adyem.monstersanctuary.randomizedgear";
     private const string ModName = "Randomized Gear Mode";
-    private const string ModVersion = "0.7.0";
+    internal const string ModVersion = "0.34.0";
+    internal static string PluginPath => Instance.Info.Location;
     internal static string ModVersionForDiagnostics => ModVersion;
 
     internal static ManualLogSource ModLog { get; private set; } = null!;
@@ -17,6 +20,7 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> SaveLoadTestLogging { get; private set; } = null!;
     internal static ConfigEntry<bool> CombatHangDiagnostics { get; private set; } = null!;
     internal static ConfigEntry<bool> MigrateExistingEquipmentOnLoad { get; private set; } = null!;
+    internal static ConfigEntry<int> LootSeed { get; private set; } = null!;
 
     private Harmony? _harmony;
     private static Plugin Instance { get; set; } = null!;
@@ -47,9 +51,23 @@ public sealed class Plugin : BaseUnityPlugin
             false,
             "Convert ordinary equipment in an existing randomized save after loading. Disabled by default because it mutates the player during scene activation.");
 
+        LootSeed = Config.Bind("Gameplay", "LootSeed", 0,
+            new ConfigDescription("Seed for fresh Randomized Gear runs. Zero uses normal random rolls. Existing saves keep their own setting.",
+                new AcceptableValueRange<int>(0, int.MaxValue)));
+        PostgameScaling.Enabled = Config.Bind("Gameplay", "ScalePostgameEncounters", false,
+            "After story completion, raise ordinary wild encounters to the highest active monster's level (maximum 42). Restart to apply.").Value;
+        ChampionTrials.ConfiguredTier = Config.Bind("Gameplay", "ChampionRematchTier", 0,
+            new ConfigDescription("Postgame Champion Challenge only. Each tier adds 5% enemy Attack/Magic, 10% Defense, 5 points of minimum roll quality and 10 points of five-star Legendary chance. See the Champion gear guide for favored powers. Restart to apply.",
+                new AcceptableValueRange<int>(0, 3))).Value;
+        ChampionTrials.PressureEnabled = Config.Bind("Gameplay", "ChampionPressure", false,
+            "Postgame Champion rematches: enemies without debuffs gain +8% hit damage at tier 2 or +12% at tier 3. Apply any debuff to stop it.").Value;
+        BattleSalvage.Enabled = Config.Bind("Gameplay", "BattleSalvage", false,
+            "After battle rewards, offer to salvage one unprotected Common, Magic or Rare drop. Keep all is the default.").Value;
+        LootFilter.Configure(Config);
         GearRegistry.Initialize();
         CombatDiagnostics.Initialize();
         _harmony = new Harmony(ModGuid);
+        StoryReview.Install(_harmony);
         _harmony.PatchAll();
 
         Logger.LogInfo($"{ModName} {ModVersion} loaded. Select Randomized Gear when starting a game to activate it.");
@@ -58,9 +76,11 @@ public sealed class Plugin : BaseUnityPlugin
     private void Update()
     {
         GearSelfTest.Tick();
+        MenuReview.Tick();
         SaveLoadDiagnostics.Update();
         CombatDiagnostics.Heartbeat();
         UpgradeInteraction.Update();
+        ShopInspection.Update();
     }
 
     internal static void ScheduleExistingEquipmentMigration()
@@ -96,6 +116,7 @@ public sealed class Plugin : BaseUnityPlugin
                     if (!RandomizedModeState.Active) yield break;
                     yield return step;
                 }
+                if (RandomizedModeState.Active) GearGuide.RecordOwned();
                 if (SaveLoadTestLogging.Value)
                 {
                     ModLog.LogInfo("[SaveLoadTest] COMPLETE existing equipment migration.");

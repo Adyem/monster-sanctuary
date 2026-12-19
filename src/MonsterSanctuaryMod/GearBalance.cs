@@ -20,7 +20,9 @@ internal static class GearBalance
         _ => 1
     };
 
-    internal static GearRarity RollRarity(int itemLevel, System.Random random)
+    // Both the roll and the guide read the same cumulative thresholds.
+    // Keep the addition order stable for seeded saves.
+    private static (float legendary, float epic, float rare, float magic) Thresholds(int itemLevel)
     {
         var progress = Mathf.InverseLerp(MinimumItemLevel, MaximumItemLevel, itemLevel);
 
@@ -30,13 +32,31 @@ internal static class GearBalance
         var epic = Mathf.Lerp(0.009f, 0.10f, progress);
         var rare = Mathf.Lerp(0.05f, 0.25f, progress);
         var magic = Mathf.Lerp(0.24f, 0.38f, progress);
+        return (legendary, legendary + epic, legendary + epic + rare, legendary + epic + rare + magic);
+    }
+
+    internal static GearRarity RollRarity(int itemLevel, System.Random random)
+    {
+        var (legendary, epic, rare, magic) = Thresholds(itemLevel);
         var roll = random.NextDouble();
 
         if (roll < legendary) return GearRarity.Legendary;
-        if (roll < legendary + epic) return GearRarity.Epic;
-        if (roll < legendary + epic + rare) return GearRarity.Rare;
-        if (roll < legendary + epic + rare + magic) return GearRarity.Magic;
+        if (roll < epic) return GearRarity.Epic;
+        if (roll < rare) return GearRarity.Rare;
+        if (roll < magic) return GearRarity.Magic;
         return GearRarity.Common;
+    }
+
+    internal static float[] ShopOdds(int level, GearRarity cap)
+    {
+        var (legendary, epic, rare, magic) = Thresholds(level);
+        var odds = new[] { 1f - magic, magic - rare, rare - epic, epic - legendary, legendary };
+        for (var i = odds.Length - 1; i > (int)cap; --i)
+        {
+            odds[i - 1] += odds[i];
+            odds[i] = 0;
+        }
+        return odds;
     }
 
     internal static float GetMagnitude(GearAffix affix, int itemLevel, int rollBasisPoints, bool weapon)
@@ -66,6 +86,15 @@ internal static class GearBalance
             GearAffix.DamageOverTime => Mathf.Lerp(0.05f, 0.12f, progress),
             GearAffix.BuffEffect => Mathf.Lerp(0.03f, 0.08f, progress),
             GearAffix.ShieldEffect => Mathf.Lerp(0.05f, 0.15f, progress),
+            GearAffix.HealingEffect => Mathf.Lerp(0.03f, 0.12f, progress),
+            GearAffix.Lifesteal => Mathf.Lerp(0.01f, 0.04f, progress),
+            GearAffix.DodgeChance => Mathf.Lerp(0.01f, 0.035f, progress),
+            GearAffix.FirstHitDamage => Mathf.Lerp(0.04f, 0.15f, progress),
+            GearAffix.NonCritDamage => Mathf.Lerp(0.025f, 0.09f, progress),
+            GearAffix.ManaPercent => Mathf.Lerp(0.03f, 0.08f, progress),
+            GearAffix.HealingReceived or GearAffix.ShieldReceived => Mathf.Lerp(0.04f, 0.10f, progress),
+            GearAffix.DebuffResistance => Mathf.Lerp(0.025f, 0.07f, progress),
+            GearAffix.CritResistance => Mathf.Lerp(0.01f, 0.035f, progress),
             _ => 0f
         };
 

@@ -128,11 +128,16 @@ internal static class UpgradeEconomy
             ? GetMaterials(record, UpgradeOperation.RerollModifiers)
             : GetMaterials(record, UpgradeOperation.IncreaseRarity);
 
+    internal static int MaterialTier(GearRarity rarity) => (int)rarity + 1;
+
     internal static List<ItemQuantity> GetMaterials(GearRecord record, UpgradeOperation operation)
     {
         var result = new List<ItemQuantity>();
-        var materials = GetLevelAppropriateMaterials(record,
+        if (operation == UpgradeOperation.IncreaseRarity && record.Rarity == GearRarity.Legendary)
+            return result;
+        var materials = GetTierMaterials(record,
             operation == UpgradeOperation.ReplaceModifier ? UpgradeOperation.RerollModifiers : operation);
+        if (materials.Count == 0) return result;
         var rarityRank = (int)record.Rarity;
         var typeCount = rarityRank >= (int)GearRarity.Epic ? 2 : 1;
         var quantity = operation == UpgradeOperation.IncreaseRarity
@@ -160,27 +165,35 @@ internal static class UpgradeEconomy
         return result;
     }
 
-    internal static int GetGoldFee(GearRecord record, UpgradeOperation operation) =>
+    internal static int GetGoldFee(GearRecord record, UpgradeOperation operation, int protectedCount = 0) =>
         operation == UpgradeOperation.IncreaseRarity ? 0 :
             (100 + record.ItemLevel * 15 + (int)record.Rarity * 75) *
-            (operation == UpgradeOperation.ReplaceModifier ? 2 : 1);
+            (operation == UpgradeOperation.ReplaceModifier ? 2 : 1 + protectedCount);
 
     internal static bool CanAfford(
         GearRecord record,
         UpgradeOperation operation,
-        out string reason)
+        out string reason, int protectedCount = 0)
     {
         var player = PlayerController.Instance;
-        if (player == null)
+        var text = ForgeText.Current;
+        if (player == null || player.Inventory == null)
         {
-            reason = "The player inventory is unavailable.";
+            reason = text.Unavailable;
             return false;
         }
 
-        var gold = GetGoldFee(record, operation);
+        if (operation == UpgradeOperation.IncreaseRarity && record.Rarity >= GearProgression.Current)
+        {
+            reason = record.Rarity == GearRarity.Legendary ? text.Unavailable :
+                $"{text.Need}: {GearProgression.Requirement(record.Rarity + 1)}";
+            return false;
+        }
+
+        var gold = GetGoldFee(record, operation, protectedCount);
         if (player.Gold < gold)
         {
-            reason = $"Requires {gold} gold; you have {player.Gold}.";
+            reason = $"{text.Need}: {gold} {text.Gold}\n{text.Have}: {player.Gold}";
             return false;
         }
 
@@ -188,7 +201,7 @@ internal static class UpgradeEconomy
         if (costs.Count == 0 || (record.Rarity == GearRarity.Epic &&
             operation == UpgradeOperation.IncreaseRarity && LegendaryTokenRegistry.Token == null))
         {
-            reason = "Required upgrade materials are unavailable.";
+            reason = text.Unavailable;
             return false;
         }
         foreach (var cost in costs)
@@ -196,14 +209,14 @@ internal static class UpgradeEconomy
             var item = cost.Item?.GetComponent<BaseItem>();
             if (item == null)
             {
-                reason = "A required upgrade material could not be loaded.";
+                reason = text.Unavailable;
                 return false;
             }
 
             var owned = player.Inventory.GetItemQuantity(item, 0);
             if (owned < cost.Quantity)
             {
-                reason = $"Requires {cost.Quantity}x {item.GetName()}; you have {owned}.";
+                reason = $"{text.Need}: {cost.Quantity}x {item.GetName()}\n{text.Have}: {owned}";
                 return false;
             }
         }
@@ -231,7 +244,7 @@ internal static class UpgradeEconomy
         }
     }
 
-    internal static string DescribeCost(GearRecord record, UpgradeOperation operation)
+    internal static string DescribeCost(GearRecord record, UpgradeOperation operation, int protectedCount = 0)
     {
         var parts = GetMaterials(record, operation)
             .Select(cost =>
@@ -241,36 +254,27 @@ internal static class UpgradeEconomy
             })
             .Where(text => text.Length > 0)
             .ToList();
-        var gold = GetGoldFee(record, operation);
+        var gold = GetGoldFee(record, operation, protectedCount);
         if (gold > 0)
         {
-            parts.Insert(0, $"{gold} gold");
+            parts.Insert(0, $"{gold} {ForgeText.Current.Gold}");
         }
-        return parts.Count == 0 ? "No materials" : string.Join(", ", parts);
+        return parts.Count == 0 ? ForgeText.Current.Unavailable : string.Join(", ", parts);
     }
 
-    private static List<CraftMaterial> GetLevelAppropriateMaterials(
+    private static List<CraftMaterial> GetTierMaterials(
         GearRecord record,
         UpgradeOperation operation)
     {
         var world = GameController.Instance?.WorldData;
-        var all = world?.Referenceables
+        var target = operation == UpgradeOperation.IncreaseRarity ? record.Rarity + 1 : record.Rarity;
+        var tier = MaterialTier(target);
+        var candidates = world?.Referenceables
             .OfType<CraftMaterial>()
-            .Where(material => material != null && material.ID > 0 && material.Level > 0)
+            .Where(material => material != null && material.ID > 0 && material.Level == tier)
             .GroupBy(material => material.ID)
             .Select(group => group.First())
             .ToList() ?? new List<CraftMaterial>();
-        if (all.Count == 0)
-        {
-            return all;
-        }
-
-        var maximumTier = all.Max(material => material.Level);
-        var desiredTier = Mathf.Clamp(1 + (record.ItemLevel - 1) / 8, 1, maximumTier);
-        var nearestDistance = all.Min(material => Math.Abs(material.Level - desiredTier));
-        var candidates = all
-            .Where(material => Math.Abs(material.Level - desiredTier) == nearestDistance)
-            .ToList();
 
         var seed = unchecked(
             record.SourceEquipmentId * 397 ^
@@ -304,6 +308,7 @@ internal static class LegendaryTokenDrops
     internal static void TryAddReward(List<InventoryItem> rareItems)
     {
         if (!RandomizedModeState.Active ||
+            GearProgression.Current < GearRarity.Legendary ||
             _addingReward ||
             rareItems == null ||
             _rewardedSequence == _combatSequence)
@@ -320,7 +325,8 @@ internal static class LegendaryTokenDrops
 
         var chance = GetDropChance(GearGenerator.GetCombatItemLevel(combat), encounter.IsChampion);
         _rewardedSequence = _combatSequence;
-        if (UnityEngine.Random.value >= chance)
+        var roll = GearSeed.Enabled ? GearSeed.Next(RollStream.Token).NextDouble() : UnityEngine.Random.value;
+        if (roll >= chance)
         {
             return;
         }

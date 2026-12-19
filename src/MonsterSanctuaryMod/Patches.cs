@@ -26,6 +26,10 @@ internal static class GameStartupValidationPatch
         {
             GearSelfTest.Schedule();
         }
+        else if (Environment.GetCommandLineArgs().Contains("-rgmMenuReview"))
+        {
+            MenuReview.Schedule();
+        }
     }
 }
 
@@ -52,6 +56,8 @@ internal static class SceneLoadDiagnosticsPatch
         {
             RandomizedModeState.PendingLoadedMode = false;
             RandomizedModeState.Active = true;
+            UpgradeInteraction.ReturnIncompatible();
+            GearGuide.RecordOwned();
             if (Plugin.MigrateExistingEquipmentOnLoad.Value)
             {
                 Plugin.ScheduleExistingEquipmentMigration();
@@ -112,23 +118,28 @@ internal static class ModeMenuIntegration
             localizer.enabled = false;
         }
         ModeLabel = labelClone.GetComponent<tk2dTextMesh>();
-        if (ModeLabel != null)
-        {
-            ModeLabel.text = "Randomized Gear";
-        }
 
         menu.TimerItem.transform.localPosition += Vector3.down * rowSpacing;
         timerLabel.localPosition += Vector3.down * rowSpacing;
 
-        // The stock panel is sized for the original settings rows. Add enough
-        // height for the new row and move its center down by half that amount
-        // so the header remains where the game placed it.
+        // The opening animation centers the panel. Share the extra row between
+        // the top and bottom rather than pushing Timer into the help overlay.
         var panel = menu.Menu.RootElement?.GetComponent<tk2dSlicedSprite>();
         if (panel != null)
         {
-            const float panelExtension = 42f;
-            panel.dimensions = new Vector2(panel.dimensions.x, panel.dimensions.y + panelExtension);
-            panel.transform.localPosition += Vector3.down * (panelExtension * 0.5f);
+            panel.dimensions = new Vector2(panel.dimensions.x, panel.dimensions.y + rowSpacing);
+            // The title strip is fixed. Keep space for the first button's
+            // selection corners and distribute the remaining shift over the gaps.
+            var firstRow = menu.BraveryItem.transform.localPosition.y;
+            var plusRow = menu.NewGamePlusItem.transform.localPosition.y;
+            foreach (Transform child in root)
+            {
+                if (child == panel.transform || child == menu.DescriptionText.transform ||
+                    menu.DescriptionText.transform.IsChildOf(child)) continue;
+                var y = child.localPosition.y;
+                var offset = y >= plusRow ? 2f : y > firstRow + 1f ? 4f : 6f;
+                child.localPosition += Vector3.up * offset;
+            }
         }
         ModeMenuItem.IsSelectable = true;
         var listIndex = Math.Max(0, menu.Menu.GetListContainingMenuItem(menu.RelicItem));
@@ -148,6 +159,7 @@ internal static class ModeMenuIntegration
 
     internal static void UpdateModeButton(NewGameMenu menu)
     {
+        if (ModeLabel != null) ModeLabel.text = GearText.Current.Mode;
         if (ModeMenuItem?.Text != null)
         {
             // The game formats active settings with its own localized green
@@ -163,11 +175,7 @@ internal static class ModeMenuIntegration
 
     internal static void ShowDescription(NewGameMenu menu)
     {
-        menu.DescriptionText.text =
-            "Replaces ordinary equipment rewards and merchant gear with unidentified, " +
-            "level-scaled randomized items. Higher rarities gain more modifiers; " +
-            "Legendary items also gain a powerful effect. When Relics of Chaos is enabled, " +
-            "Legendary gear inherits one compatible Relic Echo. PvP is disabled for this save.";
+        menu.DescriptionText.text = GearText.Current.Description;
     }
 }
 
@@ -230,6 +238,25 @@ internal static class NewGameMenuHoverPatch
             ModeMenuIntegration.ShowDescription(__instance);
         }
     }
+
+    // Hover restores the prefab dimensions every time, including on controller
+    // navigation. Trim the top only; leave the game's expanded translation layout
+    // alone when it needs all the available lines.
+    private static void Postfix(NewGameMenu __instance, Vector2 ___originalBGSize,
+        Vector3 ___originalBGPosition, Vector3 ___originalDescriptionPosition)
+    {
+        var bar = __instance.DescriptionBG;
+        var text = __instance.DescriptionText;
+        if (ModeMenuIntegration.ModeMenuItem == null || bar == null || text == null ||
+            bar.dimensions.y > ___originalBGSize.y) return;
+
+        const float gap = 8f;
+        var height = ___originalBGSize.y - gap;
+        if (height < text.GetEstimatedMeshBoundsForString(text.text).size.y + 4f) return;
+        bar.dimensions = new Vector2(___originalBGSize.x, height);
+        bar.transform.localPosition = ___originalBGPosition + Vector3.down * (gap / 2f);
+        text.transform.localPosition = ___originalDescriptionPosition + Vector3.down * (gap / 2f);
+    }
 }
 
 [HarmonyPatch(typeof(NewGameMenu), nameof(NewGameMenu.SetupSettings))]
@@ -247,6 +274,7 @@ internal static class NewGameMenuSetupPatch
             else
             {
                 GearRegistry.ResetSession();
+                GearSeed.Start(Plugin.LootSeed.Value);
             }
             RandomizedModeState.Active = true;
             Plugin.ModLog.LogInfo("Randomized Gear mode enabled for the new game.");
@@ -261,13 +289,24 @@ internal static class NewGameMenuSetupPatch
 [HarmonyPatch(typeof(GameModeManager), nameof(GameModeManager.SaveGame))]
 internal static class GameModeSavePatch
 {
+    private const string PrefixKey = RandomizedModeState.SaveMarker + ".Snapshot.";
+
+    internal static string? Snapshot(SaveGameData data) =>
+        data.ProgressionBools?.SingleOrDefault(IsSnapshot)?.Substring(PrefixKey.Length);
+
+    private static bool IsSnapshot(string value) => value?.StartsWith(PrefixKey, StringComparison.Ordinal) == true;
+
     private static void Postfix(SaveGameData saveData)
+        => Stamp(saveData, SaveFileWritePatch.CurrentSnapshot);
+
+    internal static void Stamp(SaveGameData saveData, string? snapshot)
     {
         saveData.ProgressionBools ??= new List<string>();
-        saveData.ProgressionBools.RemoveAll(value => value == RandomizedModeState.SaveMarker);
+        saveData.ProgressionBools.RemoveAll(value => value == RandomizedModeState.SaveMarker || IsSnapshot(value));
         if (RandomizedModeState.Active || RandomizedModeState.PendingLoadedMode)
         {
             saveData.ProgressionBools.Add(RandomizedModeState.SaveMarker);
+            if (snapshot != null) saveData.ProgressionBools.Add(PrefixKey + snapshot);
         }
     }
 }
@@ -294,6 +333,8 @@ internal static class SaveFileReadPatch
     // The menu deserializes every slot up front. Remember the exact file that
     // succeeded (including backup fallbacks), without swapping live registries.
     private static readonly ConditionalWeakTable<SaveGameData, string> Paths = new();
+    internal static string StoryPath(SaveGameData preview) =>
+        Paths.TryGetValue(preview, out var path) ? path : throw new InvalidOperationException("Reopen the save menu.");
     internal static bool CarryingGear { get; set; }
     internal static bool Resolving { get; private set; }
     internal static bool RestoreOriginals { get; private set; }
@@ -318,7 +359,8 @@ internal static class SaveFileReadPatch
         SaveLoadDiagnostics.Begin($"slot {slot + 1}");
         try
         {
-            if (!Paths.TryGetValue(preview, out var path) || !GearRegistry.LoadSlot(slot))
+            var snapshot = GameModeSavePatch.Snapshot(preview);
+            if (!Paths.TryGetValue(preview, out var path) || !GearRegistry.LoadSlot(slot, snapshot))
             {
                 throw new InvalidOperationException("Cannot locate the selected save and gear registry.");
             }
@@ -327,7 +369,7 @@ internal static class SaveFileReadPatch
             RestoreOriginals = plus && !RandomizedModeState.PendingNewGameSelection;
             MissingGear = false;
             var data = SaveGameManager.Instance.LoadSaveGame(path);
-            if (data == null || MissingGear ||
+            if (data == null || MissingGear || GameModeSavePatch.Snapshot(data) != snapshot ||
                 data.ProgressionBools?.Contains(RandomizedModeState.SaveMarker) != true)
             {
                 throw new InvalidOperationException("Save and generated equipment do not match.");
@@ -410,10 +452,14 @@ internal static class SaveGameLoadedPatch
 [HarmonyPatch(typeof(SaveGameManager), nameof(SaveGameManager.SaveGame), new[] { typeof(bool) })]
 internal static class SaveFileWritePatch
 {
+    internal static string? CurrentSnapshot;
+
     private static bool Prefix(SaveGameManager __instance)
     {
+        CurrentSnapshot = null;
         if ((RandomizedModeState.Active || RandomizedModeState.PendingLoadedMode) &&
-            GameController.Instance.IsStoryMode && !GearRegistry.SaveSlot(__instance.SaveGameSlot))
+            GameController.Instance.IsStoryMode &&
+            !GearRegistry.SaveSlot(__instance.SaveGameSlot, out CurrentSnapshot, GearRegistry.StoryReferences()))
         {
             PopupController.Instance?.ShowMessage("Saving failed",
                 "Could not write randomized gear. Check file permissions and free space, then save again.", null);
@@ -426,6 +472,7 @@ internal static class SaveFileWritePatch
     private static Exception? Finalizer(Exception? __exception)
     {
         RandomizedModeState.SaveInProgress = false;
+        CurrentSnapshot = null;
         return __exception;
     }
 }
@@ -476,6 +523,18 @@ internal static class WorldDataReferencePatch
 [HarmonyPatch(typeof(InventoryManager), nameof(InventoryManager.AddItem))]
 internal static class InventoryAddItemPatch
 {
+    private static void Postfix(InventoryManager __instance, BaseItem item, int quantity, int variation)
+    {
+        if (!RandomizedModeState.Active || quantity <= 0 ||
+            item is not Equipment gear || __instance != PlayerController.Instance?.Inventory ||
+            !GearRegistry.TryGetRecord(gear, out var record) ||
+            __instance.GetItemQuantity(item, variation) <= 0) return;
+        GearJournal.Current.Record(record);
+        if (!record.AwaitingDelivery) return;
+        record.AwaitingDelivery = false;
+        if (LootFilter.Current?.Matches(record) == true) record.Favourite = true;
+    }
+
     private static bool Prefix(
         InventoryManager __instance,
         BaseItem item,
@@ -508,15 +567,17 @@ internal static class InventoryAddItemPatch
                 var popupAlreadyDisplayed =
                     source == GearSource.Unknown &&
                     PendingGearTransfers.TryTakeInventoryGrant(equipment, out prepared);
-                var generated = popupAlreadyDisplayed
-                    ? prepared
-                    : GearGenerator.Generate(equipment, level, source);
+                var generated = popupAlreadyDisplayed ? prepared :
+                    source == GearSource.Vendor ? VendorStock.Copy(VendorStock.Quote!) :
+                    GearGenerator.Generate(equipment, level, source);
                 __instance.AddItem(generated, 1, variation);
                 if (RandomizedModeState.VendorPurchaseInProgress &&
                     GearRegistry.TryGetRecord(generated, out var record))
                 {
+                    // TradePopup.Close rebuilds the menu before the purchase postfix runs.
+                    VendorStock.Complete(UIController.Instance.TradeMenu.CurrentTrader, equipment, VendorStock.Quote!);
                     RandomizedModeState.VendorReveals.Add(
-                        GearRegistry.GetDisplayName(generated, record));
+                        $"{GearRegistry.GetDisplayName(generated, record)}   /   {GearRegistry.TooltipHeader(record)}");
                 }
                 else if (source == GearSource.Unknown &&
                          !popupAlreadyDisplayed &&
@@ -681,15 +742,40 @@ internal static class ChestRewardPatch
 internal static class TradeMenuDisplayPatch
 {
     private static void Postfix(
+        TradeMenu __instance,
         IMenuListDisplayable displayable,
         MenuListItem menuItem,
         bool ___sell)
     {
+        if (___sell && displayable is InventoryItem entry && GearInventory.IsLocked(entry.Item))
+        {
+            menuItem.SetDisabled(true);
+            menuItem.InfoText.text = "Locked";
+            return;
+        }
         if (RandomizedModeState.Active && !___sell && displayable is Equipment equipment && !equipment.IsRelic)
         {
-            menuItem.SetText(equipment.Type == Equipment.EquipmentType.Weapon
-                ? "Unidentified Weapon"
-                : "Unidentified Accessory");
+            var preview = VendorStock.Offer(__instance.CurrentTrader, equipment);
+            menuItem.Text.text = preview.GetName();
+            var marker = GearRegistry.TryGetRecord(preview, out var offer) ? LootFilter.OfferMarker(offer) : "";
+            var icon = menuItem.GetIcon();
+            if (icon != null)
+            {
+                icon.gameObject.SetActive(true);
+                icon.SetSprite(preview.GetIcon());
+            }
+            if (__instance.CouponTrader)
+            {
+                var price = GearPrices.Coupons(equipment);
+                menuItem.InfoText.text = marker + price + GameDefines.FormatTextAsGold("A", true);
+                menuItem.SetDisabled(!GearPrices.CanBuy(__instance, equipment, 1));
+            }
+            else
+            {
+                var price = GearPrices.Purchase(equipment);
+                menuItem.InfoText.text = marker + price + GameDefines.FormatTextAsGold(Utils.LOCA("G", (ELoca)0), true);
+                menuItem.SetDisabled(!GearPrices.CanBuy(__instance, equipment, 1));
+            }
         }
     }
 }
@@ -699,16 +785,29 @@ internal static class TradeMenuHoverPatch
 {
     private static bool Prefix(TradeMenu __instance, MenuListItem menuItem, bool ___sell)
     {
+        if (RandomizedModeState.Active && menuItem == null)
+        {
+            __instance.ItemTooltip.Close();
+            return false;
+        }
         if (!RandomizedModeState.Active || ___sell || menuItem.Displayable is not Equipment equipment || equipment.IsRelic)
         {
             return true;
         }
 
-        var category = equipment.Type == Equipment.EquipmentType.Weapon ? "weapon" : "accessory";
-        __instance.ItemTooltip.OpenText(
-            $"The item's rarity and modifiers are revealed after purchase. Its item level will match your current party level.\n\nCategory: {category}",
-            false,
-            "Unidentified Gear");
+        var preview = VendorStock.Offer(__instance.CurrentTrader, equipment);
+        var tip = __instance.ItemTooltip;
+        tip.Open(preview, 0);
+        if (GearRegistry.TryGetRecord(preview, out var offer))
+        {
+            var priceText = "";
+            if (!__instance.CouponTrader)
+            {
+                var nominal = GearPrices.Gold(equipment.Price, offer.ItemLevel, offer.Rarity);
+                priceText = GearPrices.PriceBreakdown(nominal, GearPrices.Purchase(equipment)) + "  |  ";
+            }
+            GearFooterPatch.AppendShopInfo(tip, priceText, equipment, ShopInspection.Hint(GearInventory.Pinned?.Type == equipment.Type));
+        }
         return false;
     }
 }
@@ -716,23 +815,42 @@ internal static class TradeMenuHoverPatch
 [HarmonyPatch(typeof(TradePopup), "OnItemSelected")]
 internal static class TradePopupPurchasePatch
 {
-    private static void Prefix(
+    private static bool Prefix(
         TradePopup __instance,
         MenuListItem menuItem,
         bool ___Sell,
+        int ___Quantity,
+        int ___maxQuantity,
         BaseItem ___Item)
     {
-        RandomizedModeState.VendorPurchaseInProgress =
-            RandomizedModeState.Active &&
+        if (___Sell && menuItem == __instance.ConfirmItem &&
+            (VendorSale.Pending || (RandomizedModeState.Active &&
+                (___Item == null || (___Item is Equipment sold && GearRegistry.IsGeneratedId(sold.ID))))) &&
+            !VendorSale.Take(__instance, ___Item, ___Quantity, ___maxQuantity))
+        {
+            if (__instance.MenuList.IsOpen) __instance.Close();
+            return false;
+        }
+        var buyingGear = RandomizedModeState.Active &&
             !___Sell &&
             menuItem == __instance.ConfirmItem &&
             ___Item is Equipment equipment &&
             !equipment.IsRelic;
 
-        if (RandomizedModeState.VendorPurchaseInProgress)
+        if (menuItem == __instance.ConfirmItem && (buyingGear || VendorStock.PurchasePending) &&
+            (!buyingGear || ___Item == null || ___maxQuantity != 1 || ___Quantity != 1 ||
+             !VendorStock.TakePurchase(__instance, ___Item) ||
+             !GearPrices.CanBuy(UIController.Instance.TradeMenu, ___Item, ___Quantity)))
+        {
+            if (__instance.MenuList.IsOpen) __instance.Close();
+            return false;
+        }
+        RandomizedModeState.VendorPurchaseInProgress = buyingGear;
+        if (buyingGear)
         {
             RandomizedModeState.VendorReveals.Clear();
         }
+        return true;
     }
 
     private static void Postfix()
@@ -751,43 +869,137 @@ internal static class TradePopupPurchasePatch
         var message = string.Join("\n", RandomizedModeState.VendorReveals.Take(8));
         if (RandomizedModeState.VendorReveals.Count > 8)
         {
-            message += $"\n...and {RandomizedModeState.VendorReveals.Count - 8} more";
+            message += "\n" + string.Format(GearText.Current.More, RandomizedModeState.VendorReveals.Count - 8);
         }
-        PopupController.Instance?.ShowMessage("Gear Identified", message, null);
         RandomizedModeState.VendorReveals.Clear();
+        GearMessage.Show(UIController.Instance.TradeMenu.MenuList, GearText.Current.Reveal, message);
     }
 
     private static Exception? Finalizer(Exception? __exception)
     {
         RandomizedModeState.VendorPurchaseInProgress = false;
+        VendorStock.ClearPurchase();
         return __exception;
+    }
+}
+
+[HarmonyPatch(typeof(PopupController), nameof(PopupController.Close))]
+internal static class GearMessage
+{
+    private static MenuList? lockedList;
+    private static PopupController? owner;
+    private static PopupController? expanded;
+    private static int originalCapacity, originalWrap;
+    private static Vector2 inner, outer;
+    private static Vector3 header;
+
+    internal static float RequiredHeight(tk2dTextMesh text, string body) =>
+        text.GetEstimatedMeshBoundsForString(body).size.y * Mathf.Abs(text.transform.localScale.y) + 12f;
+
+    // Reserve room on both sides before counting wrapped lines.
+    private static int WrapWidth(int width) => width > 16 ? width - 16 : width;
+
+    internal static bool FitsPage(tk2dTextMesh mesh, string body)
+    {
+        var width = mesh.wordWrapWidth;
+        try
+        {
+            mesh.wordWrapWidth = WrapWidth(width);
+            return RequiredHeight(mesh, body) <= RequiredHeight(mesh, "A\nA\nA\nA\nA\nA\nA\nA\nA");
+        }
+        finally { mesh.wordWrapWidth = width; }
+    }
+
+    // Keep the text centered and the border thickness unchanged. Use whole
+    // pixels on each side so the header stays on the native pixel grid.
+    private static void Fit(PopupController popup)
+    {
+        var extra = RequiredHeight(popup.Description, popup.Description.text) - popup.InnerBox.dimensions.y;
+        if (extra <= 0f) return;
+        var padding = Mathf.Ceil(extra / 2f);
+        popup.InnerBox.dimensions = inner + Vector2.up * (2f * padding);
+        popup.OuterBox.dimensions = outer + Vector2.up * (2f * padding);
+        popup.HeaderBox.transform.localPosition = header + Vector3.up * padding;
+    }
+
+    private static void Restore(PopupController popup)
+    {
+        if (expanded != popup) return;
+        popup.Description.maxChars = originalCapacity;
+        popup.Description.wordWrapWidth = originalWrap;
+        popup.InnerBox.dimensions = inner;
+        popup.OuterBox.dimensions = outer;
+        popup.HeaderBox.transform.localPosition = header;
+        expanded = null;
+    }
+
+    // The game can poll a background list before the popup sees Confirm.
+    // Close runs before the confirm delegate, which may open a new menu.
+    internal static void Show(MenuList? list, string title, string body, PopupController.PopupDelegate? back = null)
+    {
+        var popup = PopupController.Instance;
+        if (popup == null) return;
+        Restore(popup);
+        originalCapacity = popup.Description.maxChars;
+        originalWrap = popup.Description.wordWrapWidth;
+        popup.Description.wordWrapWidth = WrapWidth(originalWrap);
+        popup.Description.maxChars = Math.Max(originalCapacity, body.Length);
+        popup.ShowMessage(title, body, back);
+        expanded = popup;
+        inner = popup.InnerBox.dimensions;
+        outer = popup.OuterBox.dimensions;
+        header = popup.HeaderBox.transform.localPosition;
+        if (popup.IsOpen) Fit(popup);
+        if (!popup.IsOpen || list == null || list.IsLocked) return;
+        list.SetLocked(true);
+        lockedList = list;
+        owner = popup;
+    }
+
+    private static void Postfix(PopupController __instance)
+    {
+        Restore(__instance);
+        if (owner != __instance) return;
+        var list = lockedList;
+        lockedList = null;
+        owner = null;
+        if (list != null) list.SetLocked(false);
     }
 }
 
 [HarmonyPatch(typeof(TradePopup), nameof(TradePopup.Open))]
 internal static class TradePopupOpenPatch
 {
+    private static void Prefix(BaseItem item, bool sell, ref int maxQuantity)
+    {
+        VendorSale.Clear();
+        VendorStock.ClearPurchase();
+        if (RandomizedModeState.Active && !sell && item is Equipment gear && !gear.IsRelic)
+            maxQuantity = Math.Min(1, maxQuantity);
+    }
+
     private static void Postfix(
+        TradePopup __instance,
         BaseItem item,
         bool sell,
         tk2dTextMesh ___ItemName,
         tk2dSprite ___Icon)
     {
-        var equipment = item as Equipment;
-        var concealed =
-            RandomizedModeState.Active &&
-            !sell &&
-            equipment != null &&
-            !equipment.IsRelic;
-
-        if (concealed && equipment != null)
+        if (!RandomizedModeState.Active || item is not Equipment equipment || equipment.IsRelic) return;
+        if (sell)
         {
-            ___ItemName.text = equipment.Type == Equipment.EquipmentType.Weapon
-                ? "Unidentified Weapon"
-                : "Unidentified Accessory";
+            if (GearRegistry.IsGenerated(equipment)) VendorSale.Open(__instance, equipment);
+            return;
         }
-
-        ___Icon.gameObject.SetActive(!concealed);
+        var trader = UIController.Instance.TradeMenu.CurrentTrader;
+        if (trader == null) return;
+        var preview = VendorStock.Listed(trader, equipment);
+        if (preview == null || !GearRegistry.IsGenerated(preview)) return;
+        VendorStock.OpenPurchase(__instance, equipment, preview);
+        ___ItemName.text = preview.GetName();
+        ___Icon.SetSprite(preview.GetIcon());
+        ___Icon.gameObject.SetActive(true);
+        __instance.OwnedQuantityText.text = VendorStock.Owned(preview).ToString();
     }
 }
 
@@ -810,9 +1022,122 @@ internal static class EquipmentTooltipPatch
     {
         if (GearRegistry.TryGetRecord(__instance, out var record))
         {
-            __result += "\n" + GearRegistry.GetAdditionalTooltip(__instance, record);
+            __result = GearRegistry.GetAdditionalTooltip(__instance, record);
         }
     }
+}
+
+// The footer is shared by inventory and equipment. Use the regular text
+// area for the entire summary so wrapped rows cannot cross weapon icons.
+[HarmonyPatch(typeof(ItemTooltip), nameof(ItemTooltip.Open), typeof(BaseItem), typeof(int))]
+internal static class GearFooterPatch
+{
+    private sealed class Layout
+    {
+        internal Vector3 Scale;
+        internal int Width;
+        internal int Capacity;
+        internal int PanelWidth;
+        internal Equipment? Stock;
+        internal string? ShopBody, Price, Hint;
+    }
+
+    private static readonly ConditionalWeakTable<ItemTooltip, Layout> Original = new();
+
+    internal static void Restore(ItemTooltip tip)
+    {
+        if (!Original.TryGetValue(tip, out var saved)) return;
+        var mesh = tip.Description;
+        mesh.transform.localScale = saved.Scale;
+        mesh.wordWrapWidth = saved.Width;
+        mesh.maxChars = saved.Capacity;
+        Original.Remove(tip);
+    }
+
+    private static void Prefix(ItemTooltip __instance) => Restore(__instance);
+
+    internal static void AppendShopInfo(ItemTooltip tip, string price, Equipment stock, string hint)
+    {
+        if (!Original.TryGetValue(tip, out var layout)) return;
+        layout.ShopBody ??= tip.Description.text;
+        layout.Stock = stock;
+        layout.Price = price;
+        layout.Hint = hint;
+        ApplyLayout(tip, ShopFooter.Compose(layout.ShopBody, price, hint), layout);
+    }
+
+    internal static void RefreshShopHint(ItemTooltip tip, Equipment stock, string hint)
+    {
+        if (Original.TryGetValue(tip, out var layout) && layout.Stock == stock &&
+            layout.Price != null && layout.Hint != hint)
+            AppendShopInfo(tip, layout.Price, stock, hint);
+    }
+
+    // Both footer panels have room for two native lines. Expand horizontally
+    // first, then fit wrapped text using the actual font's line metrics.
+    internal static void Fit(ItemTooltip tip, string body, int width)
+    {
+        var mesh = tip.Description;
+        var layout = new Layout { Scale = mesh.transform.localScale, Width = mesh.wordWrapWidth, Capacity = mesh.maxChars, PanelWidth = width };
+        Original.Add(tip, layout);
+        ApplyLayout(tip, body, layout);
+    }
+
+    private static void ApplyLayout(ItemTooltip tip, string body, Layout layout)
+    {
+        var mesh = tip.Description;
+        var scale = layout.Scale;
+        mesh.transform.localScale = scale;
+        mesh.wordWrapWidth = layout.Width;
+        mesh.maxChars = Math.Max(layout.Capacity, body.Length);
+        tip.ContentRoot.transform.localPosition = Vector3.left * tip.ContentOffsetOnMax;
+        var available = layout.PanelWidth + tip.ContentOffsetOnMax + 15;
+        var height = mesh.GetEstimatedMeshBoundsForString("A\nA").size.y;
+        for (var step = 20; step >= 12; step--)
+        {
+            float factor = step / 20f;
+            mesh.wordWrapWidth = Mathf.FloorToInt(available / factor);
+            mesh.transform.localScale = new Vector3(scale.x * factor, scale.y * factor, scale.z);
+            if (mesh.GetEstimatedMeshBoundsForString(body).size.y * factor <= height + 0.1f) break;
+        }
+        mesh.text = body;
+    }
+
+    private static void Postfix(ItemTooltip __instance, BaseItem __0, int ___originalWordWrapWidth)
+    {
+        if (!RandomizedModeState.Active || __0 is not Equipment gear ||
+            !GearRegistry.TryGetRecord(gear, out var record) || __instance.Description == null) return;
+        var stats = GearRegistry.StatLabels(record, gear.Type == Equipment.EquipmentType.Weapon).ToList();
+        if (record.Set != GearSet.None) stats.Add(GearSets.Name(record.Set));
+        if (RelicEchoCatalog.TryGet(record, out var relic)) stats.Add(relic.GetOriginalName());
+        __instance.AttackIcon?.gameObject.SetActive(false);
+        __instance.MagicIcon?.gameObject.SetActive(false);
+        if (__instance.AttackValue != null) __instance.AttackValue.text = "";
+        if (__instance.MagicValue != null) __instance.MagicValue.text = "";
+        if (__instance.DescriptionWeapon != null) __instance.DescriptionWeapon.text = "";
+        __instance.Description.gameObject.SetActive(true);
+        var flags = (record.Favourite ? "  *" : "") + (record.Locked ? "  [L]" : "");
+        var body = GearRegistry.TooltipHeader(record) + flags + "   " + string.Join(" / ", stats);
+        var equipment = UIController.Instance?.IngameMenu?.Equipment;
+        if (equipment != null && equipment.ItemTooltip == __instance &&
+            equipment.InventoryEquipment?.IsOpen == true &&
+            equipment.InventoryEquipment.CurrentSelected?.Displayable is InventoryItem selected &&
+            selected.Equipment == gear)
+        {
+            var change = GearSets.Swap(equipment.CurrentMonster?.Equipment, equipment.MenuList.CurrentIndex, gear);
+            if (change.Length != 0) body += "  |  " + change;
+        }
+        // The smith has a separate recipe panel below the two stat rows.
+        if (record.LegendaryEffect != LegendaryEffect.None && UIController.Instance?.UpgradeMenu?.ItemTooltip != __instance)
+            body += "\n" + GearRegistry.PowerTooltip(record.LegendaryEffect);
+        Fit(__instance, body, ___originalWordWrapWidth);
+    }
+}
+
+[HarmonyPatch(typeof(ItemTooltip), nameof(ItemTooltip.OpenText), typeof(string), typeof(bool), typeof(string))]
+internal static class RestoreFooterPatch
+{
+    private static void Prefix(ItemTooltip __instance) => GearFooterPatch.Restore(__instance);
 }
 
 // Only the inventory filter needs an upgrade target. Keep the actual chain
@@ -880,10 +1205,11 @@ internal static class UpgradeHoverPatch
             return;
         }
 
-        ___UpgradeTooltip.OpenText(
-            UpgradeInteraction.GetHoverText(equipment),
-            false,
-            "Rarity & Reroll");
+        // The smith's second tooltip has a Description but no Name mesh.
+        // Only an empty title bypasses the game's unconditional Name write.
+        var body = UpgradeInteraction.GetHoverText(equipment);
+        ___UpgradeTooltip.OpenText(body, false, string.Empty);
+        GearFooterPatch.Fit(___UpgradeTooltip, body, ___UpgradeTooltip.Description.wordWrapWidth);
     }
 }
 
@@ -893,6 +1219,7 @@ internal static class LegendaryTokenCombatStartPatch
     private static void Prefix()
     {
         LegendaryTokenDrops.BeginCombat();
+        PrizeDrops.BeginCombat();
         LegendaryEffectRuntime.BeginCombat();
     }
 }
@@ -900,8 +1227,15 @@ internal static class LegendaryTokenCombatStartPatch
 [HarmonyPatch(typeof(PopupController), nameof(PopupController.ShowRewards))]
 internal static class LegendaryTokenRewardPatch
 {
-    private static void Prefix(List<InventoryItem> rareItems) =>
+    private static void Prefix(List<InventoryItem> commonItems, List<InventoryItem> rareItems,
+        ref PopupController.PopupDelegate confirmDelegate)
+    {
+        PrizeDrops.Show(rareItems);
         LegendaryTokenDrops.TryAddReward(rareItems);
+        if (BattleSalvage.Enabled && RandomizedModeState.Active && confirmDelegate?.Target is ResultScreen &&
+            CombatController.Instance?.CurrentEncounter?.IsOnlineBattle == false)
+            confirmDelegate = BattleSalvage.Wrap(commonItems, rareItems, confirmDelegate);
+    }
 }
 
 [HarmonyPatch(typeof(LevelBadge), nameof(LevelBadge.GetName))]
@@ -911,7 +1245,7 @@ internal static class LegendaryTokenNamePatch
     {
         if (LegendaryTokenRegistry.IsToken(__instance))
         {
-            __result = "Legendary Upgrade Token";
+            __result = ForgeText.Current.Token;
         }
     }
 }
@@ -923,7 +1257,7 @@ internal static class LegendaryTokenTooltipPatch
     {
         if (LegendaryTokenRegistry.IsToken(__instance))
         {
-            __result = "A rare encounter reward consumed by the blacksmith when upgrading Epic randomized gear to Legendary rarity.";
+            __result = ForgeText.Current.TokenInfo;
         }
     }
 }
@@ -973,16 +1307,29 @@ internal static class TypedDefensePatch
     }
 }
 
+[HarmonyPatch]
 internal static class PvpBlocker
 {
+    // Interact sets CurrentEncounter before the menu opens. Private games
+    // also change the lobby type and code before entering StartMatchmaking.
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(OnlineArenaNPC), nameof(OnlineArenaNPC.Interact), Type.EmptyTypes);
+        yield return AccessTools.Method(typeof(MatchmakingController), nameof(MatchmakingController.StartMatchmaking), Type.EmptyTypes);
+        yield return AccessTools.Method(typeof(MatchmakingController), nameof(MatchmakingController.HostPrivateGame), Type.EmptyTypes);
+        yield return AccessTools.Method(typeof(MatchmakingController), nameof(MatchmakingController.JoinPrivateGame), new[] { typeof(uint) });
+    }
+
+    private static bool Prefix() => Block();
+
     internal static bool Block()
     {
-        if (!RandomizedModeState.Active)
+        if (!RandomizedModeState.Active && !RandomizedModeState.PendingLoadedMode)
         {
             return true;
         }
 
-        if (PopupController.Instance != null && !PopupController.Instance.IsOpen)
+        if (RandomizedModeState.Active && PopupController.Instance != null && !PopupController.Instance.IsOpen)
         {
             PopupController.Instance.ShowMessage(
                 "PvP Disabled",

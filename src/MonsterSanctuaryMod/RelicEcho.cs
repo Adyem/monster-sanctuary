@@ -19,7 +19,7 @@ internal static class RelicEchoCatalog
         "Warlock Hat", "Water Symbol", "Wind Symbol"
     };
 
-    internal static int Roll(bool weapon)
+    internal static int Roll(bool weapon, System.Random? random = null)
     {
         if (GameModeManager.Instance?.RelicMode != true)
         {
@@ -29,7 +29,10 @@ internal static class RelicEchoCatalog
         var candidates = GetRelics()
             .Where(relic => (relic.Type == Equipment.EquipmentType.Weapon) == weapon)
             .ToList();
-        return candidates.Count == 0 ? 0 : candidates[UnityEngine.Random.Range(0, candidates.Count)].ID;
+        if (candidates.Count == 0) return 0;
+        if (!GearSeed.Enabled && random == null) return candidates[UnityEngine.Random.Range(0, candidates.Count)].ID;
+        candidates.Sort((a, b) => a.ID.CompareTo(b.ID));
+        return candidates[(random ?? GearSeed.Next(RollStream.Craft)).Next(candidates.Count)].ID;
     }
 
     internal static bool TryGet(GearRecord record, out Equipment relic)
@@ -56,6 +59,26 @@ internal static class RelicEchoCatalog
         return GearRegistry.TryGetRecord(generated, out var record) && TryGet(record, out relic);
     }
 
+    // Use the live item and native eligibility rules, not a second list of
+    // species or a filter on potential drops. Never include farm monsters.
+    internal static string Wearers(Equipment gear, IEnumerable<Monster> roster)
+    {
+        if (!gear.OnlyFamiliars && !gear.OnlyUnshifted && gear.MonsterTypeRestriction == EMonsterType.None)
+            return "";
+        var matches = roster.Where(m => m != null && gear.CanEquip(m)).Distinct().ToList();
+        var text = InventoryText.Current;
+        var names = matches.Count == 0 ? text.None : string.Join(", ", matches.Take(3).Select(m => m.GetName()));
+        if (matches.Count > 3) names += $" (+{matches.Count - 3})";
+        return $"{text.CanEquip}: {names}";
+    }
+
+    internal static string Wearers(Equipment gear)
+    {
+        var team = PlayerController.Instance?.Monsters;
+        if (team?.Active == null || team.Inactive == null || !TryGet(gear, out _)) return "";
+        return Wearers(gear, team.Active.Concat(team.Inactive));
+    }
+
     internal static void Apply(Equipment equipment, GearRecord record)
     {
         if (!TryGet(record, out var relic))
@@ -69,11 +92,11 @@ internal static class RelicEchoCatalog
         equipment.DamageBonus += relic.DamageBonus;
         equipment.DamageReduction += relic.DamageReduction;
         equipment.DodgeChance += relic.DodgeChance;
-        equipment.FirstHitDamageIncrease += relic.FirstHitDamageIncrease;
+        // First-hit damage, non-critical damage and lifesteal are consumed
+        // by the forwarded hit callbacks, not CalculateMonsterStats. Leave
+        // the generated item's fields to its independent affixes.
         equipment.HealBonus += relic.HealBonus;
         equipment.ShieldBonus += relic.ShieldBonus;
-        equipment.LifestealPercent += relic.LifestealPercent;
-        equipment.NonCritDamage += relic.NonCritDamage;
         equipment.IsInstrument = relic.IsInstrument;
         equipment.OnlyFamiliars = relic.OnlyFamiliars;
         equipment.OnlyUnshifted = relic.OnlyUnshifted;
@@ -82,7 +105,7 @@ internal static class RelicEchoCatalog
 
     internal static string GetDescription(Equipment relic) => relic.GetOriginalName() switch
     {
-        "Ancient Clock" => "allied Age stacks are twice as effective; Ancient monsters only",
+        "Ancient Clock" => "allied Age stacks are twice as effective; Ancient monsters only; once per team",
         "Arch Bow" => "attacks produce three additional hits at 20% power",
         "Assisting Bow" => "attacks produce three additional hits at 20% power",
         "Cursed Drum" => "healing is 30% stronger, but incoming damage is increased by 10%",
@@ -107,12 +130,12 @@ internal static class RelicEchoCatalog
         "Pure Leaf" => "healing, buffing and shielding actions remove two debuffs; Nature monsters only",
         "Reptilian Idol" => "grants two random buffs each turn; Reptile monsters only",
         "Sharp Fin" => "attackers receive Armor Break; Aquatic monsters only",
-        "Slimy Ball" => "enemy debuffs are 15% more effective; Slime monsters only",
+        "Slimy Ball" => "enemy debuffs are 15% more effective; Slime monsters only; once per team",
         "Spirit Blaze" => "critical hits have a 25% chance to grant a random buff; Spirit monsters only",
         "Staff of Doom" => "hits and heals may apply a random debuff; Occult monsters only",
         "Static Loop" => "non-critical damage is increased by 20%",
         "Tiny Pin" => "damage +30%, damage reduction +10%, and 30% lifesteal",
-        "Toxic Pot" => "enemy debuffs are 20% more effective",
+        "Toxic Pot" => "enemy debuffs are 20% more effective; once per team",
         "Warlock Hat" => "damage, healing and shielding are increased by 13%; Mage monsters only",
         "Water Symbol" => "Water damage is 20% stronger and Water hits may Chill; incoming damage +10%",
         "Wind Symbol" => "Wind damage is 20% stronger and Wind hits may Shock; incoming damage +10%",
@@ -139,8 +162,11 @@ internal static class RelicEchoCatalog
 
 internal static class RelicEchoForwarder
 {
-    internal static bool TryGet(Equipment generated, out Equipment relic) =>
-        RelicEchoCatalog.TryGet(generated, out relic);
+    internal static bool TryGet(Equipment generated, out Equipment relic)
+    {
+        relic = null!;
+        return RandomizedModeState.Active && RelicEchoCatalog.TryGet(generated, out relic);
+    }
 }
 
 [HarmonyPatch(typeof(Equipment), nameof(Equipment.GetBuffStackCountIncrease))]
@@ -161,6 +187,19 @@ internal static class RelicEchoAllyStatsPatch
     private static void Postfix(Equipment __instance, Monster __0, float __1)
     {
         if (RelicEchoForwarder.TryGet(__instance, out var relic)) relic.CalculateAllyMonsterStats(__0, __1);
+    }
+}
+
+// The manager checks uniqueness before dispatching enemy auras. Compare
+// the donor here only; inventory and loadouts must retain the rolled IDs.
+[HarmonyPatch(typeof(EquipmentManager), nameof(EquipmentManager.CheckUnique), typeof(Equipment))]
+internal static class RelicEchoAuraIdentityPatch
+{
+    private static void Prefix(ref Equipment __0)
+    {
+        if (RelicEchoForwarder.TryGet(__0, out var donor) &&
+            donor is EquipmentImproveDebuffs)
+            __0 = donor;
     }
 }
 

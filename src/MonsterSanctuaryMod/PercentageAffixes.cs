@@ -80,6 +80,46 @@ internal static class PercentageAffixMonsterStatsPatch
         }
 
         var stats = ___monster.CurrentStats;
+        ChampionTrials.Apply(___monster, ref stats);
+        GearSets.Apply(__instance, ref stats);
+        foreach (var power in LegendaryEffectRuntime.Effects(___monster))
+        {
+            if (power == LegendaryEffect.SecondWind)
+            {
+                stats.healMultiplicator *= 1.20f;
+                stats.shieldMultiplicator *= 1.20f;
+            }
+            if (power == LegendaryEffect.Unbroken) stats.healthMulti *= 1.10f;
+        }
+        // Incoming effects use the recipient's stats, not the caster's.
+        // Hard Shell uses an additive crit offset, unlike DebuffProbability.
+        var slots = __instance.Equipment;
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var item = slots[i];
+            if (!GearRegistry.TryGetRecord(item, out var record)) continue;
+            foreach (var affix in record.Affixes)
+            {
+                switch (affix)
+                {
+                    case GearAffix.ManaPercent:
+                        stats.manaMulti *= 1f + GearRegistry.GetAffixMagnitude(item, affix) * (i == 1 ? .5f : 1f);
+                        break;
+                    case GearAffix.HealingReceived:
+                        stats.receiveHealMultiplicator *= 1f + GearRegistry.GetAffixMagnitude(item, affix);
+                        break;
+                    case GearAffix.ShieldReceived:
+                        stats.receiveShieldMultiplicator *= 1f + GearRegistry.GetAffixMagnitude(item, affix);
+                        break;
+                    case GearAffix.DebuffResistance:
+                        stats.DebuffProbability *= 1f - GearRegistry.GetAffixMagnitude(item, affix);
+                        break;
+                    case GearAffix.CritResistance:
+                        stats.GettingCriticalHitModifier -= GearRegistry.GetAffixMagnitude(item, affix);
+                        break;
+                }
+            }
+        }
         stats.healthMulti *= PercentageAffixRuntime.GetEquipmentFactor(
             __instance,
             GearAffix.HealthPercent,
