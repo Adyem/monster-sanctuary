@@ -68,7 +68,7 @@ internal static class GearSets
     internal static int Count(EquipmentManager? manager, GearSet set) =>
         CountWithSwap(manager, set, -1, null);
 
-    private static int CountWithSwap(EquipmentManager? manager, GearSet set, int slot, Equipment? candidate)
+    internal static int CountWithSwap(EquipmentManager? manager, GearSet set, int slot, Equipment? candidate)
     {
         var slots = manager?.Equipment;
         if (!RandomizedModeState.Active || slots == null || set == GearSet.None) return 0;

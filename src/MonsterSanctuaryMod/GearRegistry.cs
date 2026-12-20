@@ -268,14 +268,7 @@ internal static class GearRegistry
                 continue;
             }
 
-            var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
-            for (var i = 0; i < record.Affixes.Count; i++)
-            {
-                if (record.Affixes[i] == affix)
-                {
-                    total += GearBalance.GetMagnitude(affix, record.ItemLevel, record.RollBasisPoints[i], weapon);
-                }
-            }
+            total += GetAffixMagnitude(equipment, affix);
         }
 
         return total;
@@ -288,17 +281,13 @@ internal static class GearRegistry
             return 0f;
         }
 
-        var total = 0f;
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
+        var total = record.Implicit == soughtAffix ? InherentValue(record, weapon) : 0f;
         for (var i = 0; i < record.Affixes.Count; i++)
         {
             if (record.Affixes[i] == soughtAffix)
             {
-                total += GearBalance.GetMagnitude(
-                    soughtAffix,
-                    record.ItemLevel,
-                    record.RollBasisPoints[i],
-                    weapon);
+                total += RolledValue(record, i, soughtAffix, record.ItemLevel, record.RollBasisPoints[i], weapon);
             }
         }
         return total;
@@ -334,12 +323,29 @@ internal static class GearRegistry
         return string.Join("\n", lines);
     }
 
+    // Reserve a tenth of the first scalable slot. Promoting an item never
+    // redistributes that cost across its existing rolls. Flat DR stays fixed.
+    internal static float RolledValue(GearRecord record, int index, GearAffix stat, int level, int roll, bool weapon)
+    {
+        var value = GearBalance.GetMagnitude(stat, level, roll, weapon);
+        if (!record.Implicit.HasValue || stat == GearAffix.DamageReduction) return value;
+        return index == 0 || (index == 1 && record.Affixes[0] == GearAffix.DamageReduction) ? value * .9f : value;
+    }
+
+    private static float InherentValue(GearRecord record, bool weapon) =>
+        GearBalance.GetMagnitude(record.Implicit!.Value, record.ItemLevel, 10000, weapon) * .1f;
+
+    internal static string InherentLabel(GearRecord record, bool weapon) => record.Implicit is GearAffix stat
+        ? $"{GearTerms.Current.Fixed}: +{FormatValue(stat, InherentValue(record, weapon))} {GetAffixName(stat)}"
+        : "";
+
     internal static IEnumerable<string> StatLabels(GearRecord record, bool weapon)
     {
+        if (record.Implicit.HasValue) yield return InherentLabel(record, weapon);
         for (var i = 0; i < record.Affixes.Count; i++)
         {
             var affix = record.Affixes[i];
-            var amount = GearBalance.GetMagnitude(affix, record.ItemLevel, record.RollBasisPoints[i], weapon);
+            var amount = RolledValue(record, i, affix, record.ItemLevel, record.RollBasisPoints[i], weapon);
             yield return $"+{FormatValue(affix, amount)} {GetAffixName(affix)}";
         }
     }
@@ -454,20 +460,26 @@ internal static class GearRegistry
 
         var header = lines[0].Split('|');
         if (header.Length < 3 ||
-            header[0] is not ("RGM10" or "RGM9" or "RGM8" or SeedVersion or FileVersion or "RGM5" or "RGM4" or "RGM3" or "RGM2" or "RGM1"))
+            header[0] is not ("RGM11" or "RGM10" or "RGM9" or "RGM8" or SeedVersion or FileVersion or "RGM5" or "RGM4" or "RGM3" or "RGM2" or "RGM1"))
         {
             Plugin.ModLog.LogWarning($"Ignoring unsupported randomized gear registry: {path}");
             return false;
         }
 
-        var merchant = header[0] is "RGM8" or "RGM9" or "RGM10";
+        var merchant = header[0] is "RGM8" or "RGM9" or "RGM10" or "RGM11";
         if (merchant)
         {
-            if (header.Length != (header[0] == "RGM10" ? 12 : 11)) throw new FormatException("Incomplete stock or journal");
-            if (header[0] == "RGM10") GearJournal.Current = GearJournal.Read(header[11]);
+            if (header.Length != (header[0] switch { "RGM11" => 14, "RGM10" => 12, _ => 11 }))
+                throw new FormatException("Incomplete stock or journal");
+            if (header.Length >= 12) GearJournal.Current = GearJournal.Read(header[11]);
             GearForge.Restore(header.Take(7).ToArray());
             if (header[7] != "0") GearSeed.Restore(header.Take(9).ToArray());
             else if (header[8] != "0,0,0,0") throw new FormatException("Invalid unseeded cursors");
+            if (header[0] == "RGM11")
+            {
+                GearSeed.HuntPosition = uint.Parse(header[13], NumberStyles.None, CultureInfo.InvariantCulture);
+                if (!GearSeed.Enabled && GearSeed.HuntPosition != 0) throw new FormatException("Invalid hunt cursor");
+            }
         }
         else if (header[0] == SeedVersion)
         {
@@ -480,7 +492,8 @@ internal static class GearRegistry
 
         for (var i = 1; i < lines.Length; i++)
         {
-            var record = ParseRecord(lines[i], merchant || header[0] == SeedVersion ? FileVersion : header[0]);
+            var record = ParseRecord(lines[i], header[0] == "RGM11" ? "RGM11" :
+                merchant || header[0] == SeedVersion ? FileVersion : header[0]);
             if (record == null || Records.ContainsKey(record.Id))
             {
                 throw new InvalidDataException($"Invalid or duplicate gear record on line {i + 1}.");
@@ -552,7 +565,7 @@ internal static class GearRegistry
         try
         {
             Directory.CreateDirectory(GetRegistryDirectory());
-            var header = $"RGM10|1|{_nextId.ToString(CultureInfo.InvariantCulture)}|{GearForge.Serialize()}|{GearSeed.Serialize()}|{VendorStock.Serialize()}|{GearJournal.Current.Serialize()}";
+            var header = FormattableString.Invariant($"RGM11|1|{_nextId}|{GearForge.Serialize()}|{GearSeed.Serialize()}|{VendorStock.Serialize()}|{GearJournal.Current.Serialize()}|{VendorStock.Wins}|{GearSeed.HuntPosition}");
             if (references != null)
             {
                 references = new HashSet<int>(references);
@@ -648,14 +661,11 @@ internal static class GearRegistry
         }
 
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
-        for (var i = 0; i < record.Affixes.Count; i++)
+        for (var i = record.Implicit.HasValue ? -1 : 0; i < record.Affixes.Count; i++)
         {
-            var affix = record.Affixes[i];
-            var amount = GearBalance.GetMagnitude(
-                affix,
-                record.ItemLevel,
-                record.RollBasisPoints[i],
-                weapon);
+            var affix = i < 0 ? record.Implicit!.Value : record.Affixes[i];
+            var amount = i < 0 ? InherentValue(record, weapon) :
+                RolledValue(record, i, affix, record.ItemLevel, record.RollBasisPoints[i], weapon);
             switch (affix)
             {
                 case GearAffix.Attack: equipment.Attack += Mathf.RoundToInt(amount); break;
@@ -769,7 +779,7 @@ internal static class GearRegistry
     {
         var affix = record.Affixes[index];
         var roll = record.RollBasisPoints[index];
-        var magnitude = GearBalance.GetMagnitude(affix, record.ItemLevel, roll, weapon);
+        var magnitude = RolledValue(record, index, affix, record.ItemLevel, roll, weapon);
         var value = FormatValue(affix, magnitude);
         var terms = GearTerms.Current;
         var quality = affix == GearAffix.DamageReduction ? terms.Fixed : $"{terms.Roll} {roll / 100f:0.##}%";
@@ -810,12 +820,23 @@ internal static class GearRegistry
             affixes,
             rolls,
             ((int)record.Set).ToString(CultureInfo.InvariantCulture)
-        });
+        }) + (record.Implicit is GearAffix stat ? "|" + ((int)stat).ToString(CultureInfo.InvariantCulture) : "");
     }
 
     internal static GearRecord? ParseRecord(string line, string version)
     {
         var parts = line.Split('|');
+        GearAffix? inherent = null;
+        if (version == "RGM11")
+        {
+            if (parts.Length == 13)
+            {
+                inherent = (GearAffix)ParseInt(parts[12]);
+                if (inherent is < GearAffix.PhysicalDefense or > GearAffix.ManaRegeneration) return null;
+                Array.Resize(ref parts, 12);
+            }
+            version = FileVersion;
+        }
         var size = version switch { "RGM1" => 8, "RGM2" => 10, "RGM3" or "RGM4" or "RGM5" => 11, FileVersion => 12, _ => -1 };
         if (parts.Length != size)
         {
@@ -830,6 +851,7 @@ internal static class GearRegistry
         var record = new GearRecord
         {
             Id = ParseInt(parts[0]),
+            Implicit = inherent,
             BaseEquipmentId = ParseInt(parts[1]),
             SourceEquipmentId = ParseInt(parts[modern ? 2 : 1]),
             ItemLevel = GearBalance.ClampItemLevel(ParseInt(parts[modern ? 3 : 2])),

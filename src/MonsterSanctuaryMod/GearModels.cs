@@ -128,6 +128,7 @@ internal sealed class GearRecord
     internal GearRarity Rarity;
     internal LegendaryEffect LegendaryEffect;
     internal GearSet Set;
+    internal GearAffix? Implicit;
     internal int RelicEchoEquipmentId;
     internal bool Locked;
     internal bool Favourite;

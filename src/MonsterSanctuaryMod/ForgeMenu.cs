@@ -122,7 +122,7 @@ internal static partial class UpgradeInteraction
             if (options.Length == 0) { ForgeMessage(Text.Unavailable); return; }
             string Preview(GearAffix stat)
             {
-                var amount = GearBalance.GetMagnitude(stat, record.ItemLevel, 10000, weapon);
+                var amount = GearRegistry.RolledValue(record, slot, stat, record.ItemLevel, 10000, weapon);
                 var name = stat == GearAffix.HybridOffense ? GearTerms.Current.Hybrid : GearRegistry.GetAffixName(stat);
                 return $"+{GearRegistry.FormatValue(stat, amount)} {name}";
             }
@@ -151,7 +151,7 @@ internal static partial class UpgradeInteraction
     {
         var stat = record.Affixes[slot];
         string Value(int at, int strength) => GearRegistry.FormatValue(stat,
-            GearBalance.GetMagnitude(stat, at, strength, weapon));
+            GearRegistry.RolledValue(record, slot, stat, at, strength, weapon));
         var from = Value(record.ItemLevel, record.RollBasisPoints[slot]);
         var to = Value(level, roll);
         var name = stat == GearAffix.HybridOffense ? GearTerms.Current.Hybrid : GearRegistry.GetAffixName(stat);

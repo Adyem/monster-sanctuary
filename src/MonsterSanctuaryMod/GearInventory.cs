@@ -46,6 +46,7 @@ internal static class GearInventory
     }
 
     internal static string Rolls(Equipment gear, GearRecord record) =>
+        (record.Implicit.HasValue ? GearRegistry.InherentLabel(record, gear.Type == Equipment.EquipmentType.Weapon) + "\n" : "") +
         string.Join("\n", record.Affixes.Select((_, i) =>
             GearRegistry.DescribeRoll(record, i, gear.Type == Equipment.EquipmentType.Weapon)));
 
@@ -219,6 +220,7 @@ internal static class ShopInspection
         var header = GearRegistry.TooltipHeader(record);
         if (marker.Length != 0) header += "  |  " + marker + ForgeText.Current.AutoStar;
         var lines = new List<string> { header };
+        if (record.Implicit.HasValue) lines.Add(GearRegistry.InherentLabel(record, weapon));
         for (var i = 0; i < record.Affixes.Count; i++)
             lines.Add(GearRegistry.DescribeRoll(record, i, weapon));
         var rolls = string.Join("\n", lines);

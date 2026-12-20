@@ -27,9 +27,7 @@ internal static class GearGenerator
     {
         var world = GameController.Instance?.WorldData;
         if (world == null) return null;
-        var pool = GetSafeTemplates(world).Where(e => !GearRegistry.IsGenerated(e) &&
-            e.ID < GearRegistry.FirstGeneratedId && !e.OnlyFamiliars && !e.OnlyUnshifted &&
-            e.MonsterTypeRestriction == EMonsterType.None).ToList();
+        var pool = RewardPool(world);
         if (pool.Count == 0) return null;
         var random = GearSeed.Next(RollStream.Prize);
         if (GearSeed.Enabled) pool.Sort((a, b) => a.ID.CompareTo(b.ID));
@@ -44,7 +42,7 @@ internal static class GearGenerator
 
     internal static Equipment Generate(Equipment original, int itemLevel, GearSource source,
         GearRarity? prize = null, LegendaryEffect prizePower = LegendaryEffect.None, System.Random? prizeRandom = null,
-        int arenaGain = 0, int trialTier = 0)
+        int arenaGain = 0, int trialTier = 0, GearAffix? preference = null)
     {
         if (GearRegistry.IsGenerated(original) || original.IsRelic)
         {
@@ -62,7 +60,7 @@ internal static class GearGenerator
         var level = GearBalance.ClampItemLevel(itemLevel);
         var rarity = GearProgression.Limit(prize ?? GearBalance.RollRarity(level, random));
         var sourceItem = original.GetBaseEquipment() ?? original;
-        var affixes = RollAffixes(template.Type == Equipment.EquipmentType.Weapon, rarity, random, sourceItem.name);
+        var affixes = RollAffixes(template.Type == Equipment.EquipmentType.Weapon, rarity, random, sourceItem.name, preference);
         var minimum = trialTier > 0 ? ChampionTrials.MinimumRoll(trialTier) : ArenaMilestones.MinimumRoll(arenaGain, rarity);
         var rolls = affixes.Select(_ => random.Next(minimum, 11501)).ToList();
         var legendary = rarity == GearRarity.Legendary
@@ -81,6 +79,7 @@ internal static class GearGenerator
             relicEcho,
             affixes,
             rolls);
+        record.Implicit = GearFamilies.Inherent(sourceItem.name, template.Type == Equipment.EquipmentType.Weapon);
         record.AwaitingDelivery = LootFilter.Current != null && source != GearSource.Migration && source != GearSource.Vendor;
         record.Set = GearSets.Roll(rarity, source, GameController.Instance?.CurrentSceneName, random);
         var generated = GearRegistry.GetOrCreateEquipment(record.Id);
@@ -382,6 +381,11 @@ internal static class GearGenerator
                 (item.Type == Equipment.EquipmentType.Weapon) == isWeapon);
     }
 
+    internal static List<Equipment> RewardPool(WorldData world) =>
+        GetSafeTemplates(world).Where(e => !GearRegistry.IsGenerated(e) &&
+            e.ID < GearRegistry.FirstGeneratedId && !e.OnlyFamiliars && !e.OnlyUnshifted &&
+            e.MonsterTypeRestriction == EMonsterType.None).ToList();
+
     private static List<Equipment> GetSafeTemplates(WorldData world) =>
         world.Referenceables
             .OfType<Equipment>()
@@ -552,7 +556,8 @@ internal static class GearGenerator
         }
     }
 
-    internal static List<GearAffix> RollAffixes(bool weapon, GearRarity rarity, System.Random random, string? family = null)
+    internal static List<GearAffix> RollAffixes(bool weapon, GearRarity rarity, System.Random random,
+        string? family = null, GearAffix? preference = null)
     {
         var available = Enum.GetValues(typeof(GearAffix))
             .Cast<GearAffix>()
@@ -563,14 +568,14 @@ internal static class GearGenerator
 
         if (weapon)
         {
-            var offensive = GearFamilies.Pick(available.Where(IsOffensiveAffix).ToList(), family, random);
+            var offensive = GearFamilies.Pick(available.Where(IsOffensiveAffix).ToList(), family, random, preference);
             result.Add(offensive);
             available.RemoveAll(IsOffensiveAffix);
         }
 
         while (result.Count < count && available.Count > 0)
         {
-            var affix = GearFamilies.Pick(available, family, random);
+            var affix = GearFamilies.Pick(available, family, random, preference);
             result.Add(affix);
             available.Remove(affix);
         }

@@ -30,8 +30,8 @@ try {
     [IO.File]::WriteAllText($gear, 'RGM3|1|1600000000')
     Expect-Rejection { & $tool @params -Action Verify -Slot 1 } 'Legacy save'
     $legacy = $header.Replace('RGM10|','RGM9|').Split('|')[0..10] -join '|'
-    foreach ($fixture in $legacy, $header) {
-        # Both generations must be recognized when the snapshot has the right fingerprint.
+    $current = $header.Replace('RGM10|','RGM11|') + '|9|4294967295'
+    foreach ($fixture in $legacy, $header, $current) {
         $digest = [Security.Cryptography.SHA256]::Create()
         try { $fingerprint = [BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($fixture))).Replace('-','') }
         finally { $digest.Dispose() }

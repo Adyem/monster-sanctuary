@@ -11,7 +11,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     private const string ModGuid = "com.adyem.monstersanctuary.randomizedgear";
     private const string ModName = "Randomized Gear Mode";
-    internal const string ModVersion = "0.34.0";
+    internal const string ModVersion = "0.35.0";
     internal static string PluginPath => Instance.Info.Location;
     internal static string ModVersionForDiagnostics => ModVersion;
 

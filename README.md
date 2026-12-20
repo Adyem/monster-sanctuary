@@ -1,5 +1,7 @@
 # Randomized Gear Mode for Monster Sanctuary
 
+See the [expansion design](docs/randomized-gear-design.md) for planned features and balance tests.
+
 This repository contains a BepInEx plugin that adds an opt-in, loot-driven
 game mode to Monster Sanctuary. It is designed as an MMO-style equipment
 progression layer: ordinary weapons and accessories are replaced by generated
@@ -138,9 +140,10 @@ Check the Gear guide title for the saved seed. Set the option back to
 
 The setting is separate from the game's Randomizer seed. It cannot change
 an existing run. New Game Plus that carries randomized equipment also
-carries its loot sequence. Version 0.24.0 writes `RGM10` gear files for
-both seeded and unseeded runs. This adds collection history while keeping
-sold offers from `RGM9`. Existing `RGM8`
+carries its loot sequence. Version 0.35.0 writes `RGM11` gear files for
+both seeded and unseeded runs. It adds hunting progress, the restock counter
+and fixed family traits while preserving collection history and
+sold offers from `RGM9` onward. Existing `RGM8`
 listings start available because previous purchases weren't tracked. Older saves upgrade
 on their next save. Back up the story save and matching gear file together
 before upgrading; older plugins cannot read the new format.
@@ -420,6 +423,29 @@ If there are no eligible drops, combat continues without an extra prompt.
   compatibility with Relics of Chaos.
 - Unequipping, swapping gear and switching or optimizing saved teams return
   owned equipment to inventory without generating a new item.
+- Normal wild victories have a 10% chance of one extra piece of gear.
+  The roll is separate from native rewards, crafting and shop stock. One
+  species is chosen uniformly among distinct opponents. For Catzerker
+  (Katana/Claws, critical chance), Frosty (Staff/Bracelet, shielding) or
+  Rocky (Helmet/Vital Ring, physical defense), 3 in 4 selections use
+  available preferred bases. Other rolls use the unrestricted equipment
+  pool. The preferred modifier gets extra weight but must be legal for
+  the slot. The usual regional set weights apply.
+  Check their last unlocked lore page for hunting hints. The Rare+ figure
+  is conditional on receiving gear at the displayed example level. Actual
+  drops use the encounter level and respect the current story gate.
+- Newly rolled gear has a fixed family trait in addition to its random
+  modifiers. A Staff adds mana regeneration, for example. It scales with
+  item level and survives rerolls. It uses 10% of a standard roll, paid
+  for by reducing the first scalable random stat by 10%. Fixed damage
+  reduction never changes. A matching random stat stacks with the trait.
+  Old gear and previously rolled offers keep their original stats.
+  Comparing against worn gear shows the change in the wearer's physical
+  and magical reduction from typed defense, before other mitigation limits.
+  Rows marked `~` estimate the wearer's Health, Mana, Attack and Magic.
+  They use the actual slot, passive equipment multipliers and relevant
+  set thresholds. Conditional combat effects and skill conversions can
+  change the final totals. Unmarked item values compare the pieces directly.
 - Inspect merchant gear before paying to see its level, rarity and modifiers.
   Highlight gear and press **Interact** to see individual roll quality, set
   bonuses, Legendary powers and Relic Echo restrictions, even if you lack
@@ -433,7 +459,10 @@ If there are no eligible drops, combat continues without an extra prompt.
   or reserve monster gains a level, all merchants refresh. New offers use
   the highest roster level and the campaign rarity cap. Each randomized
   equipment offer can be purchased once, for gold or coupons. Buying removes
-  the row until the next level-up, even if you sell the item or reload.
+  the row until the next refresh, even if you sell the item or reload.
+  Once the highest roster level reaches the game cap, ten victories also
+  refresh all merchants. The shop shows progress. Level gains reset it.
+  Losses, retreats, online battles and Infinity Arena waves don't count.
   Other merchants keep their own stock. Non-gear items and native relics
   retain their original limits. The footer shows the mapped Interact button
   when available and indicates when you can compare with pinned gear.
@@ -1074,9 +1103,9 @@ Use a disposable save until the mode has completed repeated runtime testing.
 Back up before changing versions: builds before 0.11.0 cannot read gear
 with the five new modifiers. Existing rolls are preserved, but the expanded
 pool changes future seeded drops and rerolls compared with older builds.
-The `RGM6` sidecar adds item sets without changing the game's binary save
-schema. It reads `RGM1` through `RGM5` without assigning sets to older items
-and preserves existing `RGM5` forge materials and powers. Back up both files
-before upgrading. Earlier builds cannot read `RGM6`. Generated
+The `RGM11` sidecar keeps mod data outside the game's binary save
+schema. It reads `RGM1` through `RGM10` without assigning fixed traits to
+older items. Back up both files before upgrading. Earlier builds cannot
+read `RGM11`. Generated
 equipment still participates in inventory, equipment, upgrade, and save-load
 flows that need in-game validation on the installed build.

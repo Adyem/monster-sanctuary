@@ -10,6 +10,20 @@ internal sealed class VendorLedger
 {
     private readonly Dictionary<uint, (int Id, int PriceRoll)> offers = new();
     private int seed;
+    internal const int Interval = 10;
+    internal int Wins { get; private set; }
+    private bool pending;
+
+    internal void BeginEncounter() => pending = true;
+
+    // The XP screen closes after level-up callbacks. Restock cancels this
+    // pending win, including when a reserve levels on the tenth victory.
+    internal bool FinishEncounter(bool eligible)
+    {
+        if (!pending) return false;
+        pending = false;
+        return eligible && ++Wins == Interval;
+    }
     internal int Seed => seed != 0 ? seed : (seed = GearSeed.Enabled
         ? GearSeed.Seed : new Random(Guid.NewGuid().GetHashCode()).Next(1, int.MaxValue));
 
@@ -33,6 +47,8 @@ internal sealed class VendorLedger
 
     internal void Restock()
     {
+        pending = false;
+        Wins = 0;
         offers.Clear();
         seed = new Random(Seed).Next(1, int.MaxValue);
     }
@@ -44,6 +60,12 @@ internal sealed class VendorLedger
     {
         var result = new VendorLedger { seed = int.Parse(header[9], NumberStyles.None, CultureInfo.InvariantCulture) };
         if (result.seed == 0) throw new FormatException("Invalid shop seed");
+        if (header[0] == "RGM11")
+        {
+            if (header.Length != 14 || header[12].Length != 1 || header[12][0] < '0' || header[12][0] > '9')
+                throw new FormatException("Invalid shop progress");
+            result.Wins = header[12][0] - '0';
+        }
         if (header[10].Length == 0) return result;
         var ids = new HashSet<int>();
         foreach (var pair in header[10].Split(','))
@@ -53,7 +75,7 @@ internal sealed class VendorLedger
             var id = int.Parse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture);
             var key = uint.Parse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture);
             if (result.offers.ContainsKey(key)) throw new FormatException("Duplicate shop entry");
-            if (id == 0 && header[0] is "RGM9" or "RGM10") result.offers.Add(key, (0, 0));
+            if (id == 0 && header[0] is "RGM9" or "RGM10" or "RGM11") result.offers.Add(key, (0, 0));
             else if (id == 0 || !known(id) || !ids.Add(id)) throw new FormatException("Invalid shop item");
             else result.Remember(key, id);
         }

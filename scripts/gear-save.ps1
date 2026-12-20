@@ -88,6 +88,13 @@ function Find-Gear([string[]]$paths) {
         }
         if (!$lines.Length) { continue }
         $header = $lines[0]
+        if ($header.StartsWith('RGM11|')) {
+            $fields = $header.Split('|')
+            if ($fields.Length -ne 14 -or $fields[12] -cnotmatch '^[0-9]$' -or
+                $fields[13] -cnotmatch '^[0-9]{1,10}$' -or [long]$fields[13] -gt [uint32]::MaxValue -or
+                ($fields[7] -eq '0' -and $fields[13] -ne '0')) { continue }
+            $header = 'RGM10|' + ($fields[1..11] -join '|')
+        }
         if ($header.StartsWith('RGM10|')) {
             $fields = $header.Split('|')
             if ($fields.Length -ne 12) { continue }

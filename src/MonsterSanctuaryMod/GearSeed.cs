@@ -13,10 +13,19 @@ internal static class GearSeed
     private static readonly uint[] Positions = new uint[4];
     internal static int Seed { get; private set; }
     internal static bool Enabled => Seed > 0;
+    internal static uint HuntPosition { get; set; }
+    private static System.Random? unseededHunts;
+
+    internal static Random NextHunt()
+    {
+        if (!Enabled) return unseededHunts ??= new Random(Guid.NewGuid().GetHashCode());
+        return new Random(unchecked((int)((uint)Seed ^ 0x484E5453u ^ (HuntPosition++ * 0x9E3779B9u))) & int.MaxValue);
+    }
 
     internal static void Start(int seed)
     {
         Seed = Math.Max(0, seed);
+        HuntPosition = 0;
         Array.Clear(Positions, 0, Positions.Length);
     }
 

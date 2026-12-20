@@ -15,6 +15,22 @@ internal sealed class GearText
         More = more;
     }
 
+    internal static string Hunt => Language switch
+    {
+        ELanguage.French => "Butin par victoire", ELanguage.Spanish => "Botín por victoria",
+        ELanguage.German => "Beute pro Sieg", ELanguage.Italian => "Bottino per vittoria",
+        ELanguage.Portuguese => "Saque por vitória", ELanguage.Russian => "Добыча за победу",
+        ELanguage.Chinese => "每场胜利掉落", ELanguage.Japanese => "勝利時のドロップ", _ => "Gear per wild victory"
+    };
+
+    internal static string Restock => Language switch
+    {
+        ELanguage.French => "Réassort", ELanguage.Spanish => "Reposición",
+        ELanguage.German => "Nachschub", ELanguage.Italian => "Rifornimento",
+        ELanguage.Portuguese => "Reposição", ELanguage.Russian => "Поставка",
+        ELanguage.Chinese => "补货", ELanguage.Japanese => "再入荷", _ => "Restock"
+    };
+
     internal static string ShopOddsTitle => Language switch
     {
         ELanguage.French => "Chances en boutique",

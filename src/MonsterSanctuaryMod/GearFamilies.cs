@@ -43,11 +43,23 @@ internal static class GearFamilies
         ["BloodVessel"] = new[] { HealthPercent, HealingEffect }
     };
 
-    internal static GearAffix Pick(List<GearAffix> pool, string? family, Random random)
+    internal static GearAffix Inherent(string family, bool weapon) => family switch
     {
-        if (family == null || !Profiles.TryGetValue(family, out var preferred))
-            return pool[random.Next(pool.Count)];
-        int Weight(GearAffix stat) => Array.IndexOf(preferred, stat) < 0 ? 1 : 3;
+        "Staff" or "RestoringWand" or "Harp" or "SustainRing" => ManaRegeneration,
+        "Bow" or "Claws" or "Kunai" or "CritRing" => CritChance,
+        "Katana" or "MoonSword" or "Scythe" or "ImpactRing" => CritDamage,
+        "Helmet" or "Shield" or "Hammer" or "ShieldGenerator" => PhysicalDefense,
+        "Bracelet" or "Cape" or "Scepter" => MagicalDefense,
+        "HeavyMace" or "AbyssalSword" or "VitalRing" or "BloodVessel" => Health,
+        "Tome" or "Wand" or "HexingRod" or "Trident" or "ManaRing" or "WizardHat" or "OmniRing" => Mana,
+        _ => weapon ? CritDamage : Health
+    };
+
+    internal static GearAffix Pick(List<GearAffix> pool, string? family, Random random, GearAffix? preference = null)
+    {
+        Profiles.TryGetValue(family ?? "", out var preferred);
+        int Weight(GearAffix stat) => (preferred != null && Array.IndexOf(preferred, stat) >= 0 ? 3 : 1)
+            + (stat == preference ? 4 : 0);
         var total = 0;
         foreach (var stat in pool) total += Weight(stat);
         var ticket = random.Next(total);

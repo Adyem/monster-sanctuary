@@ -806,6 +806,7 @@ internal static class TradeMenuHoverPatch
                 var nominal = GearPrices.Gold(equipment.Price, offer.ItemLevel, offer.Rarity);
                 priceText = GearPrices.PriceBreakdown(nominal, GearPrices.Purchase(equipment)) + "  |  ";
             }
+            if (VendorStock.AtCap) priceText += $"{GearText.Restock}: {VendorStock.Wins}/{VendorLedger.Interval}  |  ";
             GearFooterPatch.AppendShopInfo(tip, priceText, equipment, ShopInspection.Hint(GearInventory.Pinned?.Type == equipment.Type));
         }
         return false;
@@ -1219,6 +1220,8 @@ internal static class LegendaryTokenCombatStartPatch
     private static void Prefix()
     {
         LegendaryTokenDrops.BeginCombat();
+        WildHunts.Begin();
+        if (RandomizedModeState.Active) VendorStock.BeginEncounter();
         PrizeDrops.BeginCombat();
         LegendaryEffectRuntime.BeginCombat();
     }
@@ -1230,6 +1233,7 @@ internal static class LegendaryTokenRewardPatch
     private static void Prefix(List<InventoryItem> commonItems, List<InventoryItem> rareItems,
         ref PopupController.PopupDelegate confirmDelegate)
     {
+        WildHunts.Show(rareItems);
         PrizeDrops.Show(rareItems);
         LegendaryTokenDrops.TryAddReward(rareItems);
         if (BattleSalvage.Enabled && RandomizedModeState.Active && confirmDelegate?.Target is ResultScreen &&

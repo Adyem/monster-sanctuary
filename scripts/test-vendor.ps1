@@ -32,7 +32,25 @@ foreach ($seed in 1..100) {
         $methods.Sell.Invoke($shop,@($a,1600000001)) -or
         $methods.PriceRoll.Invoke($shop,@($b)) -ne $price -or
         ($methods.get_LiveIds.Invoke($shop,$null) -join ',') -ne '1600000002') { throw 'Reload changed stock' }
+    foreach ($win in 1..9) {
+        $methods.BeginEncounter.Invoke($shop,$null)
+        if ($methods.FinishEncounter.Invoke($shop,@($false))) { throw 'Loss counted' }
+        $methods.BeginEncounter.Invoke($shop,$null)
+        if ($methods.FinishEncounter.Invoke($shop,@($true)) -or
+            $methods.FinishEncounter.Invoke($shop,@($true)) -or
+            $methods.get_Wins.Invoke($shop,$null) -ne $win) { throw 'Victory counted incorrectly' }
+    }
+    $shop = Read-Shop "$saved||9|0" 'RGM11'
+    if ($methods.Lookup.Invoke($shop,@($a)) -ne 0 -or
+        $methods.PriceRoll.Invoke($shop,@($b)) -ne $price) { throw 'Nine-win reload changed stock' }
+    $methods.BeginEncounter.Invoke($shop,$null)
+    if (!$methods.FinishEncounter.Invoke($shop,@($true))) { throw 'Missing tenth victory' }
     $methods.Restock.Invoke($shop,$null)
+    $level = Read-Shop "$saved||9|0" 'RGM11'
+    $methods.BeginEncounter.Invoke($level,$null)
+    $methods.Restock.Invoke($level,$null)
+    if ($methods.FinishEncounter.Invoke($level,@($true)) -or
+        $methods.get_Wins.Invoke($level,$null) -ne 0) { throw 'Double refresh on level gain' }
     $nextSeed = [Random]::new($seed).Next(1, [int]::MaxValue)
     if ($methods.Serialize.Invoke($shop,$null) -cne "$nextSeed|") {
         throw "Expected one seed advance and no residual rows after restock from $seed"

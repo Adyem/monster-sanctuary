@@ -5,6 +5,8 @@
 # Repository files
 !.gitignore
 !README.md
+!/docs/
+!/docs/randomized-gear-design.md
 !agents.md
 !/src/
 !/src/MonsterSanctuaryMod/

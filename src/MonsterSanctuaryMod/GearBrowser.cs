@@ -218,6 +218,46 @@ internal static class GearBrowserClosePatch
 
 internal static class GearComparison
 {
+    // Work from the wearer's current totals. Never temporarily equip the
+    // candidate: doing so can change HP, inventory and saved team references.
+    internal static IEnumerable<string> Projection(Monster wearer, int slot, Equipment next)
+    {
+        var stats = wearer.CurrentStats;
+        var skills = wearer.SkillManager;
+        if (skills?.Passives == null || stats.health <= 0 || slot < 0) yield break;
+        var manager = wearer.Equipment;
+        var old = manager.Equipment[slot];
+        var weight = slot == 1 ? .5f : 1f;
+        int Value(Equipment piece, EStat stat, int amount) => amount <= 0 ? amount :
+            UnityEngine.Mathf.RoundToInt(amount * skills.GetEquipmentStatMultiplier(piece, stat) * weight);
+        float Ratio(GearAffix percent, GearSet set, float factor)
+        {
+            float Bonus(Equipment piece) => 1 + GearRegistry.GetAffixMagnitude(piece, percent) * weight;
+            var before = GearSets.Count(manager, set) >= 2 ? factor : 1f;
+            var after = GearSets.CountWithSwap(manager, set, slot, next) >= 2 ? factor : 1f;
+            return (Bonus(next) * after) / (Bonus(old) * before);
+        }
+        bool Unbroken(Equipment e) => GearRegistry.TryGetRecord(e, out var r) &&
+            r.LegendaryEffect == LegendaryEffect.Unbroken;
+        var hp = Ratio(GearAffix.HealthPercent, GearSet.FrozenGuardian, 1.05f);
+        if (!manager.Equipment.Where((_, i) => i != slot).Any(Unbroken))
+            hp *= (Unbroken(next) ? 1.1f : 1f) / (Unbroken(old) ? 1.1f : 1f);
+        var changes = new[]
+        {
+            (GearAffix.Health, EStat.Health, stats.health, stats.healthMulti, old.Health, next.Health, hp),
+            (GearAffix.Mana, EStat.Mana, stats.mana, stats.manaMulti, old.Mana, next.Mana,
+                Ratio(GearAffix.ManaPercent, GearSet.BlightedKing, 1.06f)),
+            (GearAffix.Attack, EStat.Attack, stats.attack, stats.attackMulti, old.Attack, next.Attack, 1f),
+            (GearAffix.Magic, EStat.Magic, stats.magic, stats.magicMulti, old.Magic, next.Magic, 1f)
+        };
+        foreach (var (affix, stat, current, multiplier, from, to, ratio) in changes)
+        {
+            var diff = Value(next, stat, to) - Value(old, stat, from);
+            var projected = UnityEngine.Mathf.RoundToInt((current + diff * multiplier) * ratio);
+            if (current != projected) yield return $"~ {GearRegistry.GetAffixName(affix)}: {current} -> {projected}";
+        }
+    }
+
     internal static List<string> Rows(Equipment left, Equipment right)
     {
         var t = InventoryText.Current;
@@ -240,8 +280,20 @@ internal static class GearComparison
                 var (loss, gain) = GearSets.SwapChanges(manager, Array.IndexOf(slots, left), right);
                 if (loss.Length != 0) rows.Add("- " + loss);
                 if (gain.Length != 0) rows.Add("+ " + gain);
+                rows.AddRange(Projection(wearer, Array.IndexOf(slots, left), right));
+                foreach (var stat in new[] { GearAffix.PhysicalDefense, GearAffix.MagicalDefense })
+                {
+                    var rating = slots.Sum(item => GearRegistry.GetAffixMagnitude(item, stat));
+                    var next = rating - GearRegistry.GetAffixMagnitude(left, stat) + GearRegistry.GetAffixMagnitude(right, stat);
+                    var oldReduction = GearBalance.GetTypedDefenseReduction(rating);
+                    var newReduction = GearBalance.GetTypedDefenseReduction(next);
+                    if (Math.Abs(oldReduction - newReduction) < .00001f) continue;
+                    rows.Add($"{GearRegistry.GetAffixName(stat)}: {oldReduction * 100:0.#}% -> {newReduction * 100:0.#}%");
+                }
             }
         }
+        if (a.Implicit.HasValue) rows.Add($"{t.Pinned}: {GearRegistry.InherentLabel(a, left.Type == Equipment.EquipmentType.Weapon)}");
+        if (b.Implicit.HasValue) rows.Add($"{t.Selected}: {GearRegistry.InherentLabel(b, right.Type == Equipment.EquipmentType.Weapon)}");
         foreach (GearAffix stat in Enum.GetValues(typeof(GearAffix)))
         {
             if (stat == GearAffix.HybridOffense) continue;

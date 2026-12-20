@@ -431,8 +431,8 @@ internal static class GearChecks
             var expected = version == "RGM1"
                 ? "1600000000|11|11|8|1|0|0|0|0|0,3|8500,11500"
                 : "1600000000|11|0|8|1|0|0|0|3|0,3|8500,11500";
-            Check(File.ReadAllLines(path)[0] == "RGM10|1|1600000001" + forge + "|0|0,0,0,0|" + VendorStock.Serialize() +
-                (version == "RGM5" ? "|P16,P3" : "|") &&
+            Check(File.ReadAllLines(path)[0] == "RGM11|1|1600000001" + forge + "|0|0,0,0,0|" + VendorStock.Serialize() +
+                (version == "RGM5" ? "|P16,P3" : "|") + "|0|0" &&
                 File.ReadAllLines(path)[1] == expected + "|0",
                 "Migration " + version);
             Check(GearRegistry.LoadSlot(7, snapshot), "Matching snapshot " + version);
@@ -544,6 +544,7 @@ internal static class GearChecks
             item.Favourite = i % 3 == 0;
             item.Locked = i % 5 == 0;
             item.Set = (GearSet)(i % 5);
+            if (i % 2 == 0) item.Implicit = GearAffix.CritChance;
             expected[i] = GearRegistry.SerializeRecord(item);
             if (i % 4 == 0) retained.Add(item.Id);
         }
@@ -640,10 +641,17 @@ internal static class GearChecks
                     GearRegistry.LoadSlot(10, snapshot), "Load shop without inventory");
                 var legacy = Path.Combine(GearRegistry.TestDirectory!, "slot-10.gear");
                 var lines = File.ReadAllLines(legacy);
-                lines[0] = string.Join("|", lines[0].Split('|').Take(11)).Replace("RGM10|", "RGM8|");
+                var modern = lines.ToArray();
+                lines[0] = string.Join("|", lines[0].Split('|').Take(11)).Replace("RGM11|", "RGM8|");
+                for (int i = 1; i < lines.Length; i++)
+                    lines[i] = string.Join("|", lines[i].Split('|').Take(12));
                 File.WriteAllLines(legacy, lines);
                 Check(GearRegistry.LoadSlot(10) && VendorStock.Listed(host, weapon)?.ID == id,
                     "Legacy vendor migration changed displayed offer");
+                Check(GearRegistry.TryGetRecord(VendorStock.Listed(host, weapon), out var oldOffer) &&
+                    !oldOffer.Implicit.HasValue, "Legacy offer gained an implicit");
+                File.WriteAllLines(legacy, modern);
+                Check(GearRegistry.LoadSlot(10, snapshot), "Load current offers");
                 RandomizedModeState.Active = true;
                 offer = VendorStock.Offer(host, weapon);
                 Check(id == offer.ID && offer.GetTooltip(0) == first &&
@@ -651,6 +659,7 @@ internal static class GearChecks
                     "Stock or price lost on filtered save");
                 var copy = VendorStock.Copy(offer);
                 if (!GearRegistry.TryGetRecord(copy, out var bought)) throw new Exception("Missing purchase");
+                Check(bought.Implicit.HasValue && bought.Implicit == firstRecord.Implicit, "Changed family bonus");
                 bought.RollBasisPoints[0]++;
                 Check(GearRegistry.TryGetRecord(offer, out var original) &&
                     bought.RollBasisPoints[0] != original.RollBasisPoints[0], "Purchase shares rolls with stock");
@@ -663,14 +672,29 @@ internal static class GearChecks
                 Check(VendorStock.Sold(host, weapon) && VendorStock.Listed(host, weapon) == null &&
                     !VendorStock.Sold(otherShop, weapon), "Sold item affected other merchant");
                 var copyId = copy.ID;
-                Check(GearRegistry.SaveSlot(10, out var soldSnapshot, new HashSet<int> { copyId }) &&
-                    GearRegistry.LoadSlot(10, soldSnapshot), "Sold stock snapshot");
+                for (var win = 1; win <= 9; win++)
+                {
+                    VendorStock.BeginEncounter();
+                    VendorStock.FinishEncounter(true);
+                    VendorStock.FinishEncounter(true);
+                    Check(VendorStock.Wins == win, "Duplicate victory");
+                }
+                GearSeed.NextHunt();
+                Check(GearRegistry.SaveSlot(10, out var soldSnapshot, new HashSet<int> { copyId }), "Save sold stock");
+                var nextHunt = GearSeed.NextHunt().Next();
+                Check(GearRegistry.LoadSlot(10, soldSnapshot) && VendorStock.Wins == 9 &&
+                    (seed == 0 || GearSeed.NextHunt().Next() == nextHunt), "Sold stock snapshot");
                 RandomizedModeState.Active = true;
                 copy = GearRegistry.GetOrCreateEquipment(copyId)!;
                 Check(VendorStock.Sold(host, weapon) && VendorStock.Offer(host, weapon) == weapon &&
                     VendorStock.Listed(host, weapon) == null && VendorStock.Listed(otherShop, weapon)?.ID == otherId,
                     "Reload refilled sold offer or changed independent merchant");
                 VendorStock.Quote = VendorStock.Listed(otherShop, weapon);
+                VendorStock.BeginEncounter();
+                VendorStock.FinishEncounter(true);
+                Check(VendorStock.Wins == 0 && !VendorStock.Sold(host, weapon) &&
+                    GearRegistry.IsGenerated(copy) && VendorStock.Quote == null, "Tenth win lost purchase or stale stock");
+                VendorStock.Quote = VendorStock.Offer(otherShop, weapon);
                 reserve.Level++;
                 VendorRestockPatch.Postfix(reserve, 12);
                 Check(VendorStock.Quote == null && !GearRegistry.IsKnownGeneratedId(id) &&
@@ -1029,6 +1053,51 @@ internal static class GearChecks
         return false;
     }
 
+    private static void CheckHunts(CombatController combat, List<InventoryItem> rows, InventoryManager inventory)
+    {
+        var old = combat.Enemies;
+        var won = combat.WonCombat;
+        var enemies = AccessTools.Property(typeof(CombatController), "Enemies");
+        var seed = GearSeed.Seed;
+        var cursor = GearSeed.HuntPosition;
+        var state = GearSeed.Serialize();
+        try
+        {
+            GearSeed.Start(763);
+            combat.WonCombat = true;
+            foreach (var species in new[] { "Catzerker", "Frosty", "Rocky" })
+            {
+                var monster = GameController.Instance.WorldData.Referenceables.OfType<Monster>()
+                    .FirstOrDefault(m => m.Name == species);
+                Check(monster != null && WildHunts.Hint(species).Contains("10%"), "Missing hunting page: " + species);
+                enemies.SetValue(combat, new List<Monster> { monster!, monster! }, null);
+                var start = GearSeed.HuntPosition;
+                for (var n = 0; n < 100 && rows.Count == 0; n++)
+                {
+                    WildHunts.Begin();
+                    WildHunts.Show(new List<InventoryItem>());
+                    WildHunts.Show(rows);
+                    WildHunts.Show(rows);
+                    Check(GearSeed.HuntPosition == start + n + 1, "Repeated hunt roll");
+                }
+                Check(rows.Count == 1 && inventory.GetItemQuantity(rows[0].Item, 0) == 1, "Hunt quantity " + species);
+                if (!GearRegistry.TryGetRecord(rows[0].Equipment, out var reward)) throw new Exception("Missing hunt item");
+                Check(reward.Implicit.HasValue && reward.ItemLevel == 35 && reward.Rarity <= GearProgression.Current,
+                    $"Hunt {species}: {reward.Implicit}, level {reward.ItemLevel}, {reward.Rarity}/{GearProgression.Current}");
+                rows.Clear();
+            }
+            Check(GearSeed.Serialize() == "763|0,0,0,0", "Hunting advanced another sequence");
+        }
+        finally
+        {
+            enemies.SetValue(combat, old, null);
+            combat.WonCombat = won;
+            GearSeed.Start(seed);
+            if (seed != 0) GearSeed.Restore(("RGM7|1|1600000000|0|0|0||" + state).Split('|'));
+            GearSeed.HuntPosition = cursor;
+        }
+    }
+
     private static void CheckPrizes(InventoryManager inventory, HarmonyLib.Harmony harmony)
     {
         for (var ticket = 0; ticket < 100; ticket++)
@@ -1082,6 +1151,8 @@ internal static class GearChecks
             combat.RetreatedCombat = false;
             fight.EncounterType = EEncounterType.Normal;
             PrizeDrops.Show(rows);
+            fight.VariableLevel = false;
+            CheckHunts(combat, rows, inventory);
             fight.EncounterType = EEncounterType.OnlineBattle;
             PrizeDrops.Show(rows);
             fight.EncounterType = EEncounterType.Champion;
@@ -1500,7 +1571,16 @@ internal static class GearChecks
             Check(projection.Length == 4 && projection[0] == $"{words.Lose}: {health}" &&
                 projection[1] == $"{words.Gain}: {crit}" && ring.Set == GearSet.FrozenGuardian &&
                 manager.Equipment.SequenceEqual(equippedBefore), "Attunement changed equipment or hid a set transition");
+            var skills = host.AddComponent<SkillManager>();
+            AccessTools.Property(typeof(SkillManager), "Passives").SetValue(skills, new List<PassiveSkill>(), null);
+            AccessTools.Property(typeof(Monster), "SkillManager").SetValue(monster, skills, null);
+            monster.CurrentStats = new MonsterStats { health = 2100, healthMulti = 1.05f, manaMulti = 1f };
             var changes = GearComparison.Rows(magic, replacement);
+            Check(changes.Contains($"~ {GearRegistry.GetAffixName(GearAffix.Health)}: 2100 -> {2000 + replacement.Health - magic.Health}") &&
+                monster.CurrentStats.health == 2100 && manager.Equipment.SequenceEqual(equippedBefore), "Projected set loss changed the wearer");
+            var delta = Mathf.RoundToInt(replacement.Mana * .5f) - Mathf.RoundToInt(epic.Mana * .5f);
+            Check(GearComparison.Projection(monster, 1, replacement).Contains($"~ {GearRegistry.GetAffixName(GearAffix.Mana)}: 0 -> {delta}"),
+                "Secondary slot projection");
             Check(changes[1] == $"+ {InventoryText.Current.CanEquip}: Guide Tester" &&
                 changes[2] == $"- {words.Lose}: {health}" && changes[3] == $"+ {words.Gain}: {crit}",
                 "Equipped comparison lost set transitions: " + string.Join("; ", changes));

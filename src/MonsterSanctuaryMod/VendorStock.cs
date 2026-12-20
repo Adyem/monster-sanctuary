@@ -12,6 +12,14 @@ namespace MonsterSanctuaryMod;
 internal static class VendorStock
 {
     private static VendorLedger ledger = new();
+    internal static int Wins => ledger.Wins;
+    internal static bool AtCap => GameController.LevelCap > 0 &&
+        PlayerController.Instance?.Monsters?.GetHighestLevel() >= GameController.LevelCap;
+    internal static void BeginEncounter() => ledger.BeginEncounter();
+    internal static void FinishEncounter(bool eligible)
+    {
+        if (ledger.FinishEncounter(eligible)) Restock();
+    }
     internal static Equipment? Quote { get; set; }
     private static Func<TradePopup, BaseItem, bool>? pendingPurchase;
 
@@ -115,6 +123,7 @@ internal static class VendorStock
         var copy = GearRegistry.AddRecord(source.BaseEquipmentId, source.SourceEquipmentId, source.ItemLevel,
             source.Rarity, source.LegendaryEffect, source.RelicEchoEquipmentId, source.Affixes, source.RollBasisPoints);
         copy.Set = source.Set;
+        copy.Implicit = source.Implicit;
         copy.AwaitingDelivery = LootFilter.Current != null;
         return GearRegistry.GetOrCreateEquipment(copy.Id) ?? throw new InvalidOperationException("Unavailable vendor item");
     }
@@ -217,6 +226,18 @@ internal static class VendorLimitedPatch
             !VendorStock.Sold(__instance.gameObject, gear)) return true;
         __result = true;
         return false;
+    }
+}
+
+[HarmonyPatch(typeof(CombatController), nameof(CombatController.ExpScreenClosed))]
+internal static class VendorVictoryPatch
+{
+    private static void Prefix(CombatController __instance)
+    {
+        if (!RandomizedModeState.Active) return;
+        var encounter = __instance.CurrentEncounter;
+        VendorStock.FinishEncounter(__instance.WonCombat && !__instance.RetreatedCombat &&
+            encounter != null && !encounter.IsOnlineBattle && !encounter.IsInfinityArena && VendorStock.AtCap);
     }
 }
 
