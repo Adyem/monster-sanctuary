@@ -72,6 +72,11 @@ internal static class PercentageAffixRuntime
 [HarmonyPatch(typeof(EquipmentManager), nameof(EquipmentManager.CalculateMonsterStats))]
 internal static class PercentageAffixMonsterStatsPatch
 {
+    private static readonly GearAffix[] RecipientStats = {
+        GearAffix.ManaPercent, GearAffix.HealingReceived, GearAffix.ShieldReceived,
+        GearAffix.DebuffResistance, GearAffix.CritResistance
+    };
+
     private static void Postfix(EquipmentManager __instance, Monster ___monster)
     {
         if (!RandomizedModeState.Active || ___monster == null)
@@ -82,6 +87,12 @@ internal static class PercentageAffixMonsterStatsPatch
         var stats = ___monster.CurrentStats;
         ChampionTrials.Apply(___monster, ref stats);
         GearSets.Apply(__instance, ref stats);
+        if (GearRegistry.TestDirectory != null)
+        {
+            var count = BalanceTrials.FortifiedCount(__instance);
+            stats.healthMulti *= 1f + BalanceTrials.GuardHealth(__instance);
+            stats.damageMultiplicator *= 1f - .09f * count;
+        }
         foreach (var power in LegendaryEffectRuntime.Effects(___monster))
         {
             if (power == LegendaryEffect.SecondWind)
@@ -98,8 +109,10 @@ internal static class PercentageAffixMonsterStatsPatch
         {
             var item = slots[i];
             if (!GearRegistry.TryGetRecord(item, out var record)) continue;
-            foreach (var affix in record.Affixes)
+            // Each magnitude includes all sources on the item, even a standalone enchant.
+            foreach (var affix in RecipientStats)
             {
+                if (!record.HasModifier(affix)) continue;
                 switch (affix)
                 {
                     case GearAffix.ManaPercent:
@@ -146,6 +159,10 @@ internal static class PercentageAffixEnemyStatsPatch
             __instance,
             GearAffix.DamageOverTime,
             false);
+        // Enemy debuff multipliers receive one contribution per party member.
+        // Three fully fortified wearers should leave 64% of standard tick damage.
+        if (GearRegistry.TestDirectory != null)
+            factor *= Mathf.Pow(.64f, BalanceTrials.FortifiedCount(__instance) / 12f);
         if (Mathf.Approximately(factor, 1f))
         {
             return;
@@ -164,7 +181,7 @@ internal static class DefenseReductionCapPatch
 {
     private static void Postfix(Monster __instance, ref float __result)
     {
-        if (RandomizedModeState.Active && __instance != null && __instance.BelongsToPlayer)
+        if (RandomizedModeState.Active && __instance != null && (__instance.BelongsToPlayer || StoryReview.IsPracticeOpponent(__instance)))
         {
             __result = Mathf.Min(__result, GearBalance.MaximumTotalDamageReduction);
         }
@@ -176,7 +193,7 @@ internal static class CombinedReductionCapPatch
 {
     private static void Postfix(Monster __instance)
     {
-        if (!RandomizedModeState.Active || __instance == null || !__instance.BelongsToPlayer)
+        if (!RandomizedModeState.Active || __instance == null || (!__instance.BelongsToPlayer && !StoryReview.IsPracticeOpponent(__instance)))
         {
             return;
         }
@@ -203,7 +220,7 @@ internal static class BuffReductionCapPatch
 {
     private static void Postfix(Monster ___monster, ref float __result)
     {
-        if (!RandomizedModeState.Active || ___monster == null || !___monster.BelongsToPlayer)
+        if (!RandomizedModeState.Active || ___monster == null || (!___monster.BelongsToPlayer && !StoryReview.IsPracticeOpponent(___monster)))
         {
             return;
         }

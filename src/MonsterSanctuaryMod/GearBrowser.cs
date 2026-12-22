@@ -10,7 +10,7 @@ namespace MonsterSanctuaryMod;
 [HarmonyPatch(typeof(InventoryMenu), "AddItemList")]
 internal static class GearFilter
 {
-    private sealed class Rule
+    internal sealed class Rule
     {
         internal readonly string Label;
         internal readonly Func<GearRecord, bool> Matches;
@@ -22,8 +22,10 @@ internal static class GearFilter
         ReferenceEquals(items, PlayerController.Instance.Inventory.Weapons) ? Weapons : Accessories;
 
     internal static string Title(List<InventoryItem> items)
+        => FilterTitle(Rules(items));
+
+    internal static string FilterTitle(List<Rule> rules)
     {
-        var rules = Rules(items);
         var title = InventoryText.Current.Filter;
         return rules.Count switch
         {
@@ -61,14 +63,17 @@ internal static class GearFilter
 
     internal static void Open(InventoryMenu menu, List<InventoryItem> items)
     {
-        var t = InventoryText.Current;
-        var list = menu.MenuList;
-        var rules = Rules(items);
         var records = new List<GearRecord>();
         foreach (var item in items)
             if (GearRegistry.TryGetRecord(item.Item as Equipment, out var record)) records.Add(record);
+        OpenRules(menu.MenuList, Rules(items), records, r => GearRegistry.TryGetRuntimeEquipment(r.Id)?.GetName(),
+            () => GearInventory.Refresh(menu));
+    }
 
-        void Refresh() => GearInventory.Refresh(menu);
+    internal static void OpenRules(MenuList list, List<Rule> rules, List<GearRecord> records,
+        Func<GearRecord, string?> itemName, Action Refresh)
+    {
+        var t = InventoryText.Current;
         void Pick<T>(IEnumerable<T> values, Func<T, string> name, Action<T> select, string title)
         {
             var choices = values.Distinct().ToArray();
@@ -116,13 +121,13 @@ internal static class GearFilter
                 var matching = new HashSet<int>(pool.Select(r => r.Id));
                 var names = new Dictionary<string, HashSet<int>>(StringComparer.CurrentCultureIgnoreCase);
                 var counts = new Dictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
-                foreach (var entry in items)
+                foreach (var record in records)
                 {
-                    if (entry.Item is not Equipment gear || !GearRegistry.IsGenerated(gear)) continue;
-                    var name = gear.GetName();
+                    var name = itemName(record);
+                    if (name == null || name.Length == 0) continue;
                     if (!names.TryGetValue(name, out var ids))
                         names.Add(name, ids = new HashSet<int>());
-                    if (!ids.Add(gear.ID) || !matching.Contains(gear.ID)) continue;
+                    if (!ids.Add(record.Id) || !matching.Contains(record.Id)) continue;
                     counts.TryGetValue(name, out var count);
                     counts[name] = count + 1;
                 }
@@ -140,6 +145,15 @@ internal static class GearFilter
                 var labels = new List<string> { t.Rarity + " +", "iLvl +", terms.Favourite, terms.Locked, terms.Roll + " %" };
                 var echoes = GameModeManager.Instance?.RelicMode == true;
                 if (echoes) labels.Add(t.Echoes);
+                var sources = new (string Name, Func<GearRecord, GearAffix?>? Read)[]
+                {
+                    (terms.Roll, null),
+                    (terms.Fixed, r => r.Implicit),
+                    (ForgeText.Current.Gem, r => r.Gem),
+                    (ForgeText.Current.Enchant, r => r.Enchant)
+                }.Where(source => source.Read == null || pool.Any(r => source.Read(r).HasValue)).ToArray();
+                var sourceIndex = labels.Count;
+                labels.Add(t.Modifier);
                 var remove = labels.Count;
                 if (rules.Count != 0) labels.Add(t.RemoveFilter);
                 labels.Add(ForgeText.Current.Cancel);
@@ -148,6 +162,27 @@ internal static class GearFilter
                     if (i == remove)
                     {
                         Pick(rules, r => r.Label, rule => { rules.Remove(rule); Refresh(); }, t.RemoveFilter);
+                        return;
+                    }
+                    if (i == sourceIndex)
+                    {
+                        Pick(sources, s => s.Name, source =>
+                        {
+                            var (name, read) = source;
+                            if (read == null)
+                            {
+                                Pick(pool.SelectMany(r => r.Affixes).Distinct().OrderBy(GearRegistry.GetAffixName),
+                                    GearRegistry.GetAffixName, stat => Apply($"{name}: {GearRegistry.GetAffixName(stat)}",
+                                        r => r.Affixes.Contains(stat)), name);
+                                return;
+                            }
+                            var options = pool.Select(read).Where(a => a.HasValue).Distinct()
+                                .OrderBy(a => GearRegistry.GetAffixName(a!.Value)).ToList();
+                            options.Insert(0, null);
+                            Pick(options, stat => stat.HasValue ? GearRegistry.GetAffixName(stat.Value) : t.All,
+                                stat => Apply(stat.HasValue ? $"{name}: {GearRegistry.GetAffixName(stat.Value)}" : name,
+                                    r => stat.HasValue ? read(r) == stat : read(r).HasValue), name);
+                        }, t.Modifier);
                         return;
                     }
                     switch (i)
@@ -186,8 +221,9 @@ internal static class GearFilter
                 switch (index)
                 {
                     case 0: rules.Clear(); Refresh(); break;
-                    case 1: By(pool.SelectMany(r => r.Affixes).Distinct().OrderBy(GearRegistry.GetAffixName),
-                        GearRegistry.GetAffixName, (r, value) => r.Affixes.Contains(value)); break;
+                    case 1: By(Enum.GetValues(typeof(GearAffix)).Cast<GearAffix>()
+                            .Where(stat => pool.Any(r => r.HasModifier(stat))).OrderBy(GearRegistry.GetAffixName),
+                        GearRegistry.GetAffixName, (r, value) => r.HasModifier(value)); break;
                     case 2: By(pool.Select(r => r.LegendaryEffect).Where(p => p != LegendaryEffect.None)
                         .Distinct().OrderBy(GearForge.PowerName), GearForge.PowerName, (r, power) => r.LegendaryEffect == power); break;
                     case 3: By(pool.Select(r => r.Rarity).Distinct().OrderBy(rank => rank),
@@ -218,6 +254,31 @@ internal static class GearBrowserClosePatch
 
 internal static class GearComparison
 {
+    // Read the applied item fields where rounding or a Relic Echo changes
+    // the roll. Hybrid weapons already contribute to both offense fields.
+    internal static float ItemValue(Equipment gear, GearAffix stat) => stat switch
+    {
+        GearAffix.Attack => gear.Attack,
+        GearAffix.Magic => gear.Magic,
+        GearAffix.Health => gear.Health,
+        GearAffix.Mana => gear.Mana,
+        GearAffix.ManaRegeneration => gear.ManaRegeneration,
+        GearAffix.DamageReduction => gear.DamageReduction,
+        GearAffix.HealingEffect => gear.HealBonus,
+        GearAffix.ShieldEffect => gear.ShieldBonus,
+        GearAffix.DodgeChance => gear.DodgeChance,
+        GearAffix.GeneralDamage => gear.DamageBonus,
+        _ => GearRegistry.GetAffixMagnitude(gear, stat)
+    };
+
+    internal static int StatDelta(SkillManager skills, int slot, Equipment old, Equipment next,
+        EStat stat, int from, int to)
+    {
+        int Value(Equipment piece, int amount) => GearBalance.SlotPoints(amount,
+            amount > 0 ? skills.GetEquipmentStatMultiplier(piece, stat) : 1f, slot, false);
+        return Value(next, to) - Value(old, from);
+    }
+
     // Work from the wearer's current totals. Never temporarily equip the
     // candidate: doing so can change HP, inventory and saved team references.
     internal static IEnumerable<string> Projection(Monster wearer, int slot, Equipment next)
@@ -228,8 +289,6 @@ internal static class GearComparison
         var manager = wearer.Equipment;
         var old = manager.Equipment[slot];
         var weight = slot == 1 ? .5f : 1f;
-        int Value(Equipment piece, EStat stat, int amount) => amount <= 0 ? amount :
-            UnityEngine.Mathf.RoundToInt(amount * skills.GetEquipmentStatMultiplier(piece, stat) * weight);
         float Ratio(GearAffix percent, GearSet set, float factor)
         {
             float Bonus(Equipment piece) => 1 + GearRegistry.GetAffixMagnitude(piece, percent) * weight;
@@ -239,6 +298,9 @@ internal static class GearComparison
         }
         bool Unbroken(Equipment e) => GearRegistry.TryGetRecord(e, out var r) &&
             r.LegendaryEffect == LegendaryEffect.Unbroken;
+        float RegenFactor(int index, Equipment? candidate) => GearSets.RegenMultiplier(
+            GearSets.CountWithSwap(manager, GearSet.Dawnkeeper, index, candidate),
+            GearSets.CountWithSwap(manager, GearSet.BlightedKing, index, candidate));
         var hp = Ratio(GearAffix.HealthPercent, GearSet.FrozenGuardian, 1.05f);
         if (!manager.Equipment.Where((_, i) => i != slot).Any(Unbroken))
             hp *= (Unbroken(next) ? 1.1f : 1f) / (Unbroken(old) ? 1.1f : 1f);
@@ -247,15 +309,105 @@ internal static class GearComparison
             (GearAffix.Health, EStat.Health, stats.health, stats.healthMulti, old.Health, next.Health, hp),
             (GearAffix.Mana, EStat.Mana, stats.mana, stats.manaMulti, old.Mana, next.Mana,
                 Ratio(GearAffix.ManaPercent, GearSet.BlightedKing, 1.06f)),
+            // Equipment.CalculateMonsterStats uses EStat.Mana for the flat regen bonus.
+            (GearAffix.ManaRegeneration, EStat.Mana, stats.manaRegeneration, stats.manaRegenerationMulti,
+                old.ManaRegeneration, next.ManaRegeneration, RegenFactor(slot, next) / RegenFactor(-1, null)),
             (GearAffix.Attack, EStat.Attack, stats.attack, stats.attackMulti, old.Attack, next.Attack, 1f),
             (GearAffix.Magic, EStat.Magic, stats.magic, stats.magicMulti, old.Magic, next.Magic, 1f)
         };
+        var projectedStats = stats;
         foreach (var (affix, stat, current, multiplier, from, to, ratio) in changes)
         {
-            var diff = Value(next, stat, to) - Value(old, stat, from);
+            var diff = StatDelta(skills, slot, old, next, stat, from, to);
             var projected = UnityEngine.Mathf.RoundToInt((current + diff * multiplier) * ratio);
+            if (affix == GearAffix.ManaRegeneration)
+            {
+                if (multiplier <= 0f) continue;
+                projected = Math.Max(1, projected);
+            }
+            if (affix == GearAffix.Health) projectedStats.health = projected;
+            if (affix == GearAffix.Mana) projectedStats.mana = projected;
+            if (affix == GearAffix.Attack) projectedStats.attack = projected;
+            if (affix == GearAffix.Magic) projectedStats.magic = projected;
             if (current != projected) yield return $"~ {GearRegistry.GetAffixName(affix)}: {current} -> {projected}";
         }
+        var crit = SkillForecast.ProjectCrit(wearer, slot, next);
+        foreach (var (stat, current, projected) in new[] {
+            (GearAffix.CritChance, stats.critChance, crit.chance),
+            (GearAffix.CritDamage, stats.critDamage, crit.damage) })
+        {
+            var before = GearRegistry.FormatValue(stat, current);
+            var after = GearRegistry.FormatValue(stat, projected);
+            if (before != after) yield return $"~ {GearRegistry.GetAffixName(stat)}: {before} -> {after}";
+        }
+        if (slot == 1 && old.DamageBonus != next.DamageBonus)
+        {
+            string Contribution(Equipment item) =>
+                GearRegistry.FormatValue(GearAffix.GeneralDamage, GearBalance.SlotDamageBonus(item.DamageBonus, slot));
+            yield return $"~ {GearRegistry.GetAffixName(GearAffix.GeneralDamage)} (50%): {Contribution(old)} -> {Contribution(next)}";
+        }
+        foreach (var stat in new[] { GearAffix.HealingEffect, GearAffix.ShieldEffect,
+            GearAffix.HealingReceived, GearAffix.ShieldReceived })
+        {
+            var current = stat switch
+            {
+                GearAffix.HealingEffect => stats.healMultiplicator,
+                GearAffix.ShieldEffect => stats.shieldMultiplicator,
+                GearAffix.HealingReceived => stats.receiveHealMultiplicator,
+                _ => stats.receiveShieldMultiplicator
+            };
+            if (current <= 0f) continue;
+            float Factor(Equipment piece)
+            {
+                var factor = 1f + ItemValue(piece, stat);
+                if (stat is GearAffix.HealingReceived or GearAffix.ShieldReceived) return factor;
+                bool SecondWind(Equipment e) => GearRegistry.TryGetRecord(e, out var r) &&
+                    r.Rarity == GearRarity.Legendary && r.LegendaryEffect == LegendaryEffect.SecondWind;
+                if (SecondWind(piece) || manager.Equipment.Where((_, i) => i != slot).Any(SecondWind))
+                    factor *= 1.20f;
+                return factor * (stat == GearAffix.HealingEffect
+                    ? GearSets.HealingMultiplier(GearSets.CountWithSwap(manager, GearSet.Dawnkeeper, slot, piece))
+                    : GearSets.ShieldMultiplier(GearSets.CountWithSwap(manager, GearSet.FrozenGuardian, slot, piece)));
+            }
+            var previous = Factor(old);
+            if (previous <= 0f) continue;
+            var from = GearRegistry.FormatValue(stat, current);
+            var value = current / previous * Factor(next);
+            if (stat == GearAffix.ShieldEffect) projectedStats.shieldMultiplicator = value;
+            if (stat == GearAffix.HealingEffect) projectedStats.healMultiplicator = value;
+            var to = GearRegistry.FormatValue(stat, value);
+            if (from != to) yield return $"~ {GearRegistry.GetAffixName(stat)}: {from} -> {to}";
+        }
+        if (skills.Actions != null)
+            foreach (var row in SkillForecast.HealingRows(skills.Actions, stats, projectedStats))
+                yield return row;
+        if (old.Defense == next.Defense && skills.Actions != null)
+            foreach (var row in SkillForecast.ShieldRows(skills.Actions, stats, projectedStats))
+                yield return row;
+        // Compare neutral hits with no bypass, shields, buffs or conditional procs.
+        // Generated pieces carry typed ratings instead of native flat Defense.
+        if (stats.damageReduction <= 0 || old.Defense != next.Defense) yield break;
+        var remaining = 1f - PercentageAffixRuntime.GetCombinedDamageReduction(wearer);
+        var oldFactor = 1f - weight * old.DamageReduction;
+        if (remaining <= 0 || oldFactor <= 0) yield break;
+        var afterSwap = remaining * (1f - weight * next.DamageReduction) / oldFactor;
+        if (afterSwap <= 0) yield break;
+        foreach (var type in new[] { GearAffix.PhysicalDefense, GearAffix.MagicalDefense })
+        {
+            var rating = manager.Equipment.Sum(piece => GearRegistry.GetAffixMagnitude(piece, type));
+            var replacement = rating - GearRegistry.GetAffixMagnitude(old, type) + GearRegistry.GetAffixMagnitude(next, type);
+            var before = EffectiveHealth(stats.health, remaining, rating);
+            var after = EffectiveHealth(projectedStats.health, afterSwap, replacement);
+            if (before != after) yield return $"~ EHP {GearRegistry.GetAffixName(type)}: {before} -> {after}";
+        }
+    }
+
+    internal static int EffectiveHealth(int health, float remaining, float rating)
+    {
+        remaining = Math.Max(1f - GearBalance.MaximumTotalDamageReduction, remaining);
+        var layer = rating <= 0 ? 1f : PercentageAffixRuntime.ClampReductionLayer(remaining,
+            1f - GearBalance.GetTypedDefenseReduction(rating));
+        return UnityEngine.Mathf.RoundToInt(health / (remaining * layer));
     }
 
     internal static List<string> Rows(Equipment left, Equipment right)
@@ -294,17 +446,13 @@ internal static class GearComparison
         }
         if (a.Implicit.HasValue) rows.Add($"{t.Pinned}: {GearRegistry.InherentLabel(a, left.Type == Equipment.EquipmentType.Weapon)}");
         if (b.Implicit.HasValue) rows.Add($"{t.Selected}: {GearRegistry.InherentLabel(b, right.Type == Equipment.EquipmentType.Weapon)}");
+        foreach (var bonus in GearForge.BonusLabels(a)) rows.Add($"{t.Pinned}: {bonus}");
+        foreach (var bonus in GearForge.BonusLabels(b)) rows.Add($"{t.Selected}: {bonus}");
         foreach (GearAffix stat in Enum.GetValues(typeof(GearAffix)))
         {
             if (stat == GearAffix.HybridOffense) continue;
-            float Value(Equipment gear) => stat switch
-            {
-                GearAffix.Attack => gear.Attack,
-                GearAffix.Magic => gear.Magic,
-                _ => GearRegistry.GetAffixMagnitude(gear, stat)
-            };
-            var before = Value(left);
-            var after = Value(right);
+            var before = ItemValue(left, stat);
+            var after = ItemValue(right, stat);
             if (before == 0 && after == 0) continue;
             var oldValue = GearRegistry.FormatValue(stat, before);
             var newValue = GearRegistry.FormatValue(stat, after);
@@ -333,14 +481,30 @@ internal static class GearComparison
     {
         var t = InventoryText.Current;
         var rows = Rows(left, right);
+        var sparring = SkillForecast.Create(left, right);
+        var effects = new[] { (Item: left, Label: t.Pinned), (Item: right, Label: t.Selected) }
+            .Where(e => GearRegistry.TryGetRecord(e.Item, out var r) && GearRegistry.EffectDetails(r).Count > 0)
+            .ToArray();
         void Page(int offset)
         {
             var labels = rows.Skip(offset).Take(5).ToList();
+            var forecast = labels.Count;
+            if (sparring != null) labels.Add(SkillForecast.Title);
+            var inspect = labels.Count;
+            if (effects.Length > 0) labels.Add(t.Effects);
             if (rows.Count > 5) labels.Add(t.Next);
             labels.Add(t.Close);
             GearInventory.Choice(list, $"{t.Pinned} -> {t.Selected}", i =>
             {
-                if (rows.Count > 5 && i == labels.Count - 2) Page(offset + 5 >= rows.Count ? 0 : offset + 5);
+                if (sparring != null && i == forecast) sparring.Choose(list);
+                else if (effects.Length > 0 && i == inspect)
+                    GearInventory.Choice(list, t.Effects, index =>
+                    {
+                        var gear = effects[index].Item;
+                        if (GearRegistry.TryGetRecord(gear, out var record))
+                            GearSelectionPatch.ShowEffects(list, gear, record);
+                    }, effects.Select(e => e.Label).Concat(new[] { t.Close }).ToArray());
+                else if (rows.Count > 5 && i == labels.Count - 2) Page(offset + 5 >= rows.Count ? 0 : offset + 5);
             }, labels.ToArray());
             foreach (var row in MultiChoicePopup.Instance.MenuList.Lists.SelectMany(group => group))
             {

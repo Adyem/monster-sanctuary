@@ -15,12 +15,56 @@ internal sealed class GearText
         More = more;
     }
 
+    internal static string Hunting => Language switch
+    {
+        ELanguage.French => "Chasse", ELanguage.Spanish => "Cacería", ELanguage.German => "Jagd",
+        ELanguage.Italian => "Caccia", ELanguage.Portuguese => "Caça", ELanguage.Russian => "Охота",
+        ELanguage.Chinese => "狩猎", ELanguage.Japanese => "狩り", _ => "Hunting"
+    };
+
+    internal static (string Title, string Here, string Favoured) SetOdds => Language switch
+    {
+        ELanguage.French => ("Chances de set", "Ici", "Zone favorite"),
+        ELanguage.Spanish => ("Prob. de conjunto", "Aquí", "Zona favorita"),
+        ELanguage.German => ("Setchancen", "Hier", "Bevorzugtes Gebiet"),
+        ELanguage.Italian => ("Prob. set", "Qui", "Zona preferita"),
+        ELanguage.Portuguese => ("Chance de conjunto", "Aqui", "Área favorita"),
+        ELanguage.Russian => ("Шанс комплекта", "Здесь", "Лучшая зона"),
+        ELanguage.Chinese => ("套装概率", "此处", "优势区域"),
+        ELanguage.Japanese => ("セット確率", "現在地", "おすすめ地域"),
+        _ => ("Set odds", "Here", "Favored area")
+    };
+
+    internal static string WeaponOdds => Language switch
+    {
+        ELanguage.French => "Chances d'arme", ELanguage.Spanish => "Prob. de arma",
+        ELanguage.German => "Waffenchancen", ELanguage.Italian => "Prob. arma",
+        ELanguage.Portuguese => "Chance de arma", ELanguage.Russian => "Шанс оружия",
+        ELanguage.Chinese => "武器概率", ELanguage.Japanese => "武器の確率", _ => "Weapon odds"
+    };
+
+    internal static string SoloVictory => Language switch
+    {
+        ELanguage.French => "Par victoire (une espèce)", ELanguage.Spanish => "Por victoria (una especie)",
+        ELanguage.German => "Pro Sieg (eine Art)", ELanguage.Italian => "Per vittoria (una specie)",
+        ELanguage.Portuguese => "Por vitória (uma espécie)", ELanguage.Russian => "За победу (один вид)",
+        ELanguage.Chinese => "每场胜利（单一种类）", ELanguage.Japanese => "勝利時（1種のみ）", _ => "Per victory (one species)"
+    };
+
     internal static string Hunt => Language switch
     {
         ELanguage.French => "Butin par victoire", ELanguage.Spanish => "Botín por victoria",
         ELanguage.German => "Beute pro Sieg", ELanguage.Italian => "Bottino per vittoria",
         ELanguage.Portuguese => "Saque por vitória", ELanguage.Russian => "Добыча за победу",
         ELanguage.Chinese => "每场胜利掉落", ELanguage.Japanese => "勝利時のドロップ", _ => "Gear per wild victory"
+    };
+
+    internal static string Farm => Language switch
+    {
+        ELanguage.French => "Ferme", ELanguage.Spanish => "Granja",
+        ELanguage.German => "Farm", ELanguage.Italian => "Fattoria",
+        ELanguage.Portuguese => "Fazenda", ELanguage.Russian => "Ферма",
+        ELanguage.Chinese => "牧场", ELanguage.Japanese => "牧場", _ => "Farm"
     };
 
     internal static string Restock => Language switch

@@ -38,10 +38,21 @@ internal static class RelicEchoCatalog
     internal static bool TryGet(GearRecord record, out Equipment relic)
     {
         relic = null!;
-        if (record.RelicEchoEquipmentId <= 0 || GameModeManager.Instance?.RelicMode != true)
-        {
-            return false;
-        }
+        return record.RelicEchoEquipmentId > 0 && GameModeManager.Instance?.RelicMode == true &&
+            TryResolveStored(record, out relic);
+    }
+
+    // Validate persistence independently of whether effects are currently enabled.
+    // Gameplay and UI must still use TryGet.
+    internal static bool ValidForReforge(GearRecord record, bool weapon) =>
+        record.RelicEchoEquipmentId == 0 ||
+        (record.Rarity == GearRarity.Legendary && TryResolveStored(record, out var donor) &&
+         (donor.Type == Equipment.EquipmentType.Weapon) == weapon);
+
+    private static bool TryResolveStored(GearRecord record, out Equipment relic)
+    {
+        relic = null!;
+        if (record.RelicEchoEquipmentId <= 0) return false;
 
         var resolved = GameController.Instance?.WorldData?.GetReferenceable(record.RelicEchoEquipmentId) as Equipment;
         if (resolved == null || !resolved.IsRelic || !SupportedRelics.Contains(resolved.GetOriginalName()))
@@ -117,7 +128,9 @@ internal static class RelicEchoCatalog
         "Fire Symbol" => "Fire damage is 20% stronger and Fire hits may Burn; incoming damage +10%",
         "Fishing Pole" => "non-damaging actions grant two random buffs",
         "Gold Feather" => "attacking or being attacked grants a random buff or applies a random debuff; Bird monsters only",
-        "Grey Stone" => "non-damaging actions grant three random buffs and defensive support is amplified; unshifted monsters only",
+        "Grey Stone" when relic is EquipmentAddBuff stone => FormattableString.Invariant(
+            $"unshifted only: non-damaging actions grant {stone.BuffCount} random buffs; heals +{stone.HealBonus:0.##%}, shields +{stone.ShieldBonus:0.##%}, damage taken -{stone.DamageReduction:0.##%}"),
+        "Grey Stone" => "unshifted only: non-damaging actions grant random buffs; stronger healing, shielding and damage reduction",
         "Grim Ripper" => "heals for 20% of damage dealt, but incoming damage is increased by 10%",
         "Heavy Greaves" => "hits have a 10% chance to apply Weakness or Armor Break",
         "Holy Necklace" => "allows one additional half-strength stack of every buff",

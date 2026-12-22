@@ -20,18 +20,21 @@ internal sealed partial class LootFilter
 
     private void Apply(ConfigFile file)
     {
-        var names = new[] { "AutoFavourite", "MinimumRarity", "MinimumItemLevel", "MinimumRollPercent", "AnyModifier", "AnySet" };
+        var names = new[] { "AutoFavourite", "MinimumRarity", "MinimumItemLevel", "MinimumRollPercent", "AnyModifier", "AnySet",
+            "DropNotices", "NoticeRarity", "NoticeFavouritesOnly", "NoticeWearer",
+            "BattleBatch", "SalvageThrough", "KeepRollPercent" };
         var entries = names.Select(name => file["Loot", name]).ToArray();
         var before = entries.Select(entry => entry.BoxedValue).ToArray();
         var values = new object[] { active, minimum, level, quality, string.Join(", ", wanted.OrderBy(a => a)),
-            string.Join(", ", sets.OrderBy(s => s)) };
+            string.Join(", ", sets.OrderBy(s => s)), notices, noticeRank, starredOnly, showWearer,
+            batch, through, keepRoll };
         var autoSave = file.SaveOnConfigSet;
         try
         {
             file.SaveOnConfigSet = false;
             for (int i = 0; i < entries.Length; i++) entries[i].BoxedValue = values[i];
             file.Save();
-            Current = active ? this : null;
+            Activate();
         }
         catch
         {
@@ -82,6 +85,38 @@ internal sealed partial class LootFilter
                 Sets();
             });
         }
+        void Notices()
+        {
+            string Tick(bool enabled) => enabled ? "[X] " : "[ ] ";
+            GearInventory.Choice(list, DropNotices.Title, i =>
+            {
+                if (i == 1)
+                {
+                    Pick(t.Rarity, Enum.GetValues(typeof(GearRarity)).Cast<GearRarity>().ToArray(),
+                        terms.Rank, rank => { noticeRank = rank; Notices(); });
+                    return;
+                }
+                if (i == 4) { Home(); return; }
+                if (i == 0) notices = !notices;
+                if (i == 2) starredOnly = !starredOnly;
+                if (i == 3) showWearer = !showWearer;
+                Notices();
+            }, Tick(notices) + DropNotices.Title, $"{t.Rarity}: {terms.Rank(noticeRank)}+",
+                Tick(starredOnly) + t.Stars, Tick(showWearer) + t.CanEquip, f.Return, f.Cancel);
+        }
+        void Salvage()
+        {
+            GearInventory.Choice(list, f.Bulk, i =>
+            {
+                if (i == 0) { batch = !batch; Salvage(); }
+                else if (i == 1) Pick(t.Rarity, new[] { GearRarity.Common, GearRarity.Magic, GearRarity.Rare },
+                    terms.Rank, r => { through = r; Salvage(); });
+                else if (i == 2) Pick(terms.Roll, new[] { 85, 90, 95, 100, 105, 110, 115 },
+                    n => $"< {n}%", n => { keepRoll = n; Salvage(); });
+                else Home();
+            }, (batch ? "[X] " : "[ ] ") + f.Bulk, $"{t.Rarity} <= {terms.Rank(through)}",
+                $"{t.BestRoll} < {keepRoll}%", f.Return, f.Cancel);
+        }
         void Home()
         {
             GearInventory.Choice(list, f.AutoStar, i =>
@@ -111,6 +146,8 @@ internal sealed partial class LootFilter
                     case 4: Stats(0); break;
                     case 5: wanted.Clear(); Home(); break;
                     case 6: Sets(); break;
+                    case 8: Notices(); break;
+                    case 9: Salvage(); break;
                     case 7:
                         try { Apply(file); }
                         catch (Exception ex)
@@ -122,7 +159,7 @@ internal sealed partial class LootFilter
                 }
             }, (active ? "[X] " : "[ ] ") + f.AutoStar, $"{t.Rarity}: {terms.Rank(minimum)}+",
                 $"iLvl {level}+", $"{terms.Roll}: {(quality == 0 ? t.All : quality + "%+")}",
-                $"{t.Modifier} ({wanted.Count})", f.ClearStats, $"{t.Sets} ({sets.Count})", f.ApplyLoot, f.Cancel);
+                $"{t.Modifier} ({wanted.Count})", f.ClearStats, $"{t.Sets} ({sets.Count})", f.ApplyLoot, DropNotices.Title, f.Bulk, f.Cancel);
         }
         Home();
     }

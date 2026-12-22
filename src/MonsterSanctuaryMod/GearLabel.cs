@@ -30,6 +30,15 @@ internal static class GearLabel
     internal static readonly Color Green = new Color32(88, 232, 112, 255);
     internal static readonly Color Red = new Color32(255, 104, 104, 255);
 
+    internal static Color Rarity(GearRarity rank) => rank switch
+    {
+        GearRarity.Magic => Green,
+        GearRarity.Rare => new Color32(88, 164, 255, 255),
+        GearRarity.Epic => new Color32(199, 120, 255, 255),
+        GearRarity.Legendary => new Color32(255, 154, 50, 255),
+        _ => Color.white
+    };
+
     internal static void Apply(tk2dTextMesh mesh, Color accent)
     {
         var tint = Tints.GetValue(mesh, label => new Tint { Original = label.color });
@@ -64,13 +73,7 @@ internal static class GearLabel
                 __instance.color = previous.Original;
             }
             if (!RandomizedModeState.Active || string.IsNullOrEmpty(__0) || !Names.TryGetValue(__0, out var item)) return;
-            switch (item.Rarity)
-            {
-                case GearRarity.Magic: Apply(__instance, Green); break;
-                case GearRarity.Rare: Apply(__instance, new Color32(88, 164, 255, 255)); break;
-                case GearRarity.Epic: Apply(__instance, new Color32(199, 120, 255, 255)); break;
-                case GearRarity.Legendary: Apply(__instance, new Color32(255, 154, 50, 255)); break;
-            }
+            if (item.Rarity != GearRarity.Common) Apply(__instance, Rarity(item.Rarity));
         }
     }
 }

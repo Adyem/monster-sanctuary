@@ -82,11 +82,146 @@ Add bulk selling and opt-in automatic salvage rules. Show a preview with item co
 
 When testing begins, collect public build guides and record the URL, game version, monster team, shifts, ability loadouts, equipment sets and intended rotation. Include physical, magical, hybrid, healing, shielding, critical, damage-over-time and defensive teams. Document substitutions when randomized equipment has no exact vanilla equivalent.
 
+Profile the equipped build, not the species. Compare a monster switching between attack and support with one that triggers support during attacks. Keep actual healing, shielding, damage, resource availability and buff/debuff observations separate. A glass cannon can still support allies: 10/100 each for healing and shielding is an illustrative reference, not a minimum, cap or bonus. Do not assign these values to unmeasured builds.
+
 ### Run paired bot battles
+
+Ordinary wild fights may become trivial with optimized postgame gear.
+Fast clears, including victories before enemies act, are a reward for
+finishing a build. Use these fights to check mechanics and farming speed;
+do not increase wild enemy stats or nerf equipment to enforce a minimum
+length. Evaluate campaign difficulty with gear available at that point.
+Use Champions, native Keeper duels and optional endgame challenges as
+separate difficulty tests. An offline rival with Keeper-scaled damage
+is a build comparison, not a substitute for the native duel rules.
+
+Prioritize counterplay and distinct winning strategies over equal stat
+budgets. Look for teams that consistently beat diverse opponents from
+both sides across several battle seeds. Investigate losses and counters
+before changing a stat. For PvE, different encounters can favor different
+specialists. Investigate when the same roster is the only observed winner
+across varied encounters after testing alternatives at equal investment.
+Neither one specialized fight nor a high durability reading justifies a nerf.
+
+PvE is the balancing priority. Keep online PvP disabled. For diagnostic
+offline build matchups, aim roughly for 40–60% wins across both opening
+assignments. Small departures are fine. As a reporting convention, collect
+at least eight paired seeds, watch moderate departures, and investigate
+80–20 or wider splits with more seeds, controller checks and other opponents.
+These are review flags, not automatic balance changes or PvE win targets.
+
+Outside equipment, balance changes are numerical only: monster base stats
+and existing skill values such as damage, healing or mana cost. Preserve
+combat rules, targeting, turn order, skill behavior and passive triggers.
+Reproduce the problem with representative gear and with vanilla equipment
+under otherwise matching conditions. Check the tester's decisions before
+assigning a cause. Document each proposed number, affected builds and a
+measurable before/after test. Check unrelated builds for collateral effects
+and leave normal saves unchanged. Experimental controller choices in the
+isolated test harness are not changes to gameplay.
+
+Diagnostic reference, not a balance gate: on the same roster, a dedicated
+defensive outfit should reach 1.90–2.00 times the offensive outfit's
+physical and magical effective HP separately, while removing 60–70% as
+much enemy HP over equal completed rounds. Count indirect damage too.
+Balance endgame around the strongest legally attainable builds, not the
+median drop or the best of five rolls. Use level 42 Legendary equipment,
+maximum eligible rolls, gems and enchantments. Optimize family and implicit
+through reforging, target affixes, and select sets and powers for the
+actual rotation. Respect restrictions, unique effects and usable slots.
+Evaluate Relic Echoes separately in Relics mode. Optimize both teams;
+include support and hybrid alternatives, not only raw damage. Separate
+simulated defensive marks from attainable equipment. A fully upgraded
+item is not proof of optimal stat choices. Use matched families and
+rolls only for diagnostic controls. Keep the roster, skills and opponent
+fixed when isolating a change, and test combined builds afterward.
+Check multiple seeds and teams before tuning. This is a relative target
+for gear choices, not a global multiplier or a change to vanilla saves.
 
 Use offline practice saves and identical opponents, seeds and action policies. Compare vanilla, typical randomized drops, optimized campaign gear and endgame crafts at levels 1, 10, 20, 30 and 42 where applicable. Separate the effect of an implicit, set, Legendary power or Echo by changing one factor at a time. Never use online matchmaking.
 
 Track win rate, turns, damage, healing, shielding, deaths, mana pressure and time spent acquiring gear. Report typical outcomes and outliers, including losing seeds. Flag situations where one build dominates, a support role disappears or a fight becomes unwinnable without farming. Replay anomalous battles in the game before tuning numbers.
+
+### Community benchmarks and local adaptations
+
+See the [build coverage matrix](build-benchmarks.md) for candidate teams,
+sources and the combat evidence required for each playstyle.
+
+The initial fixtures in `BalanceTrials.cs` target the local 2.2.2.1 build.
+The posts below do not specify exact executable versions. Level 42 uses
+local 43-node adaptations, a shift and one ultimate, without food or relics.
+The test checks the game's prerequisite predicate and prioritizes specified
+nodes before filling spare points. It is not a transcription of screenshots.
+Lower-level snapshots retain the compact gear-only fixtures with three
+passives and selected actions; don't use those to assess campaign skill access.
+
+| Slot | Shift | Action priorities | Vanilla families |
+|---|---|---|---|
+| Fungi 1 | Dark | Poison Bomb | Abyssal Sword, Cauldron, Poisoned Dart, Lightning Sphere |
+| Fungi 2 | Dark | Beating | Same as Fungi 1 |
+| Troll | Light | Poison Eater on the highest poison count; otherwise Corrosive Jabs | Heavy Mace, Dumbbell, Tome, Vital Ring |
+| Targoat | Light | Full Protect | Restoring Wand, Helmet, Vital Ring, Shield Generator |
+| Caraglow | Light | Full Utility then Full Heal on Brutus, then Healing Wave | Fishing Rod, Ocarina, Vital Ring, Sustain Ring |
+| Brutus | Light | Power Focus, Godly Strikes, Heavy Punch on cooldown | Katana, Dumbbell, Crit Ring, Impact Ring |
+
+The poison roster follows [ThatD0esntG0There's champion guide](https://www.reddit.com/r/MonsterSanctuary/comments/1m8lgdr/6_star_champion_team_setup/).
+Tome occupies a Misc slot; Vital Ring is our defensive choice.
+The charge roster combines the [Mad Lord rotation](https://www.reddit.com/r/MonsterSanctuary/comments/kja3lv/)
+with [weapon and crit recommendations](https://www.reddit.com/r/MonsterSanctuary/comments/kzn5ka/)
+and [arena support suggestions](https://www.reddit.com/r/MonsterSanctuary/comments/kdzc0r/full_build_for_infinity_arena/).
+The particular tank accessories and rings are project choices.
+
+Randomized gear keeps the same families, not guaranteed vanilla effects.
+In particular, losing debuff triggers on the Fungi can matter more than a
+change in Attack. Stat comparisons alone cannot establish team viability.
+
+### Future zones and encounter tuning
+
+Use the [wild encounter reference](build-benchmarks.md#abandoned-tower-wild-reference-06427)
+to calibrate custom encounters. Decide whether each fight is a farming
+pack, an elite or a boss before setting difficulty goals. Compare the
+same builds against existing and new lineups. Check both ordinary
+postgame gear and optimized gear. Keep native Keeper fights separate.
+
+Before producing a full tileset, prototype a single optional room with
+original art and a return door. Verify collision, traversal abilities,
+camera bounds, map discovery, encounter resets and rewards. Test
+saving inside, reloading, leaving and returning. Plan a safe fallback
+to a vanilla room before allowing saves there, including after a mod
+update or removal. Keep new room identifiers distinct from existing
+map and progression keys. Do not gate the original story on the zone.
+
+### Later milestone: full campaign encounter coverage
+
+Before tuning the campaign, inventory **every story Keeper battle** and
+**every Champion monster** from the installed game. Track repeat opponents
+with changed teams or rules as separate encounters. Include optional and
+postgame Champions, identifying their earliest reachable point. Reconcile
+the list against actual story triggers and the Champion roster. Report
+unvisited or untested entries explicitly; a rematch or scaled rival is not
+proof that the original encounter works.
+
+At each milestone record the route, difficulty, story flags, encounter
+identifier, enemy lineup and levels, and the player's active and reserve
+levels **before** the fight. Estimate a typical range from actual runs
+(direct progression, ordinary exploration, thorough exploration). Keep
+sample counts and observed ranges. Until measured, mark levels unknown;
+enemy levels and regional minimums aren't player-level estimates.
+
+Sample normal wild encounters between milestones with reproducible random
+seeds, recording room, enemy shifts, first visit and actual spawn levels.
+Keep the sample fixed across comparisons. Replay native fights on disposable
+saves with the same earned skill points, available monsters, gear sources,
+rarity unlocks, crafting materials and budget. Compare vanilla, typical
+random drops and strong but realistically obtainable gear. Keep perfect
+postgame equipment out of campaign tests.
+
+Report wins, rounds, casualties, actions before first knockout, consumable
+use, and Champion ratings separately from ordinary clears. Check whether
+different rosters and gear changes solve different fights, and whether
+progression requires a specific rare drop or excessive grinding. Investigate
+repeated reliance on one solution across regions, not single unfavorable
+matchups. This milestone is separate from the level-42 matchup grid.
 
 ### Play the campaign manually
 

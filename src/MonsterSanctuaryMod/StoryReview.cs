@@ -52,7 +52,8 @@ internal static partial class StoryReview
                 Hook(AccessTools.TypeByName("PCSteamPlatform"), name, nameof(Skip));
             foreach (var name in new[] { "GetKeyDown", "GetKeyDownContinuous", "GetKey", "GetKeyUp" })
                 Hook(typeof(InputController), name, nameof(Input));
-            if (File.Exists(Path.Combine(Folder, "combat-only"))) InstallCombatReview(harmony);
+            if (File.Exists(Path.Combine(Folder, "benchmark.txt"))) InstallBenchmark(harmony);
+            else if (File.Exists(Path.Combine(Folder, "combat-only"))) InstallCombatReview(harmony);
             Plugin.ModLog.LogInfo("[StoryReview] Practice paths installed: " + Saves);
         }
         catch (Exception ex)
@@ -1064,6 +1065,12 @@ internal static partial class StoryReview
     {
         File.WriteAllText(Path.Combine(Folder!, "inputs.csv"), "utc,key,frames\n");
         foreach (var delay in Continue(main, capture, "")) yield return delay;
+        if (Benchmark)
+        {
+            var trials = File.Exists(TrialFile("jobs.txt")) ? RunQueue(capture) : RunBenchmark();
+            foreach (var delay in trials) yield return delay;
+            yield break;
+        }
         if (File.Exists(Path.Combine(Folder!, "combat-only")))
         {
             foreach (var delay in ReviewCombat(capture)) yield return delay;

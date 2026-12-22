@@ -24,7 +24,7 @@ internal static class MenuReview
         if (StoryReview.Folder != null)
         {
             bool Has(string marker) => File.Exists(Path.Combine(_folder, marker));
-            route = Has("combat-only") ? (Has("support-only") ? "SupportOnly" : "CombatOnly") :
+            route = StoryReview.Benchmark ? "Benchmark" : Has("combat-only") ? (Has("support-only") ? "SupportOnly" : "CombatOnly") :
                 Has("market-batch") ? "MarketBatch" : Has("merchant-only") ? "MerchantOnly" :
                 Has("smith-only") ? "SmithOnly" : Has("visit-smith") ? "Stronghold" : "Story";
         }
@@ -77,7 +77,7 @@ internal static class MenuReview
     private static IEnumerator<float> Review()
     {
         _identity = Identity();
-        yield return 16f; // allow time to start ShadowPlay
+        yield return StoryReview.Benchmark ? 1f : 16f; // allow time to start ShadowPlay
         var deadline = Time.realtimeSinceStartup + 30f;
         MainMenu main;
         while (true)
@@ -92,7 +92,8 @@ internal static class MenuReview
         var args = Environment.GetCommandLineArgs();
         if (StoryReview.Folder != null)
         {
-            foreach (var delay in StoryReview.Run(main, Capture)) yield return delay;
+            foreach (var delay in StoryReview.Run(main, StoryReview.Benchmark ? _ => { } : Capture)) yield return delay;
+            if (StoryReview.Benchmark) yield break;
         }
         else
         {

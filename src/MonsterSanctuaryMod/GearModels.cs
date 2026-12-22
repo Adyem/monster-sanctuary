@@ -38,7 +38,8 @@ internal enum GearAffix
     HealingReceived,
     ShieldReceived,
     DebuffResistance,
-    CritResistance
+    CritResistance,
+    GeneralDamage
 }
 
 internal enum LegendaryEffect
@@ -115,7 +116,8 @@ internal enum GearSource
     Combat,
     Chest,
     Vendor,
-    Migration
+    Migration,
+    RewardBox
 }
 
 internal sealed class GearRecord
@@ -129,13 +131,42 @@ internal sealed class GearRecord
     internal LegendaryEffect LegendaryEffect;
     internal GearSet Set;
     internal GearAffix? Implicit;
+    internal GearAffix? Gem, Enchant;
     internal int RelicEchoEquipmentId;
     internal bool Locked;
     internal bool Favourite;
+    internal bool Stashed;
     internal bool AwaitingDelivery;
     internal int RerollCount;
     internal readonly List<GearAffix> Affixes = new();
     internal readonly List<int> RollBasisPoints = new();
+
+    internal bool HasModifier(GearAffix stat) =>
+        Implicit == stat || Gem == stat || Enchant == stat || Affixes.Contains(stat);
+
+    internal bool FundsImplicit(int index, GearAffix stat) => Implicit.HasValue &&
+        stat != GearAffix.DamageReduction &&
+        (index == 0 || (index == 1 && Affixes[0] == GearAffix.DamageReduction));
+
+    // Secondary ranking only: compare fractions of a standard roll, not
+    // unlike units such as HP and crit chance. Socketed spares are protected.
+    internal int MatchingQuality(GearRecord goal, HashSet<GearAffix> role, bool immune)
+    {
+        bool Useful(GearAffix stat) => !(immune && stat == GearAffix.DebuffResistance) &&
+            (goal.HasModifier(stat) || role.Contains(stat));
+
+        var points = 0;
+        for (var i = 0; i < Affixes.Count; i++)
+        {
+            var stat = Affixes[i];
+            if (!Useful(stat)) continue;
+            if (stat == GearAffix.DamageReduction) points += 100000;
+            else points += RollBasisPoints[i] * (FundsImplicit(i, stat) ? 9 : 10);
+        }
+        if (Implicit is GearAffix innate && Useful(innate)) points += 10000;
+        if (Enchant is GearAffix extra && Useful(extra)) points += 10000;
+        return points;
+    }
 }
 
 internal sealed class PendingGearTransfer

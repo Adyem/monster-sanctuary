@@ -58,7 +58,7 @@ internal static class LegendaryEffectRuntime
     internal static IEnumerable<LegendaryEffect> Effects(Monster caster) =>
         GearRegistry.GetLegendaryEffects(caster).Distinct();
 
-    internal static bool HasPower(EquipmentManager manager, LegendaryEffect power)
+    internal static bool HasPower(EquipmentManager? manager, LegendaryEffect power)
     {
         if (power == LegendaryEffect.None || manager?.Equipment == null) return false;
         foreach (var item in manager.Equipment)

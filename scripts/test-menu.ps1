@@ -33,6 +33,10 @@ function LiveHashes {
 $run = if ($RunName) { Get-Item -LiteralPath (Join-Path $captures $RunName) } else { LatestRun }
 $binary = Join-Path $root 'src\MonsterSanctuaryMod\bin\Release\net472\MonsterSanctuaryMod.dll'
 if (!$ReviewOnly) {
+    if (!$StageOnly) {
+        . (Join-Path $PSScriptRoot 'steam-launch.ps1')
+        Assert-RgmLaunchReady
+    }
     if (Get-Process -Name 'Monster Sanctuary' -ErrorAction SilentlyContinue) {
         throw 'Close Monster Sanctuary before testing.'
     }
@@ -89,7 +93,7 @@ if (!$ReviewOnly) {
                 break
             }
         }
-        if ((Get-Date) -ge $deadline) { throw 'No new result. Check Steam and rgm-menu.log.' }
+        if ((Get-Date) -ge $deadline) { throw "No new result. Last launch state: $(Get-RgmLaunchState). Check Steam and rgm-menu.log." }
     } while ($true) } finally {
         if ($Scenario -eq 'Story') {
             if ((LiveHashes) -cne $before) { throw 'Live save hashes changed during review.' }

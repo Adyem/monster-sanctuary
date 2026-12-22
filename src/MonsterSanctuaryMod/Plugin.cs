@@ -11,7 +11,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     private const string ModGuid = "com.adyem.monstersanctuary.randomizedgear";
     private const string ModName = "Randomized Gear Mode";
-    internal const string ModVersion = "0.35.0";
+    internal const string ModVersion = "0.64.78";
     internal static string PluginPath => Instance.Info.Location;
     internal static string ModVersionForDiagnostics => ModVersion;
 
@@ -25,11 +25,29 @@ public sealed class Plugin : BaseUnityPlugin
     private Harmony? _harmony;
     private static Plugin Instance { get; set; } = null!;
     private static bool _migrationScheduled;
+    private System.Diagnostics.Stopwatch? _batchFrame;
 
     private void Awake()
     {
         Instance = this;
         ModLog = Logger;
+        if (UnityEngine.Application.isBatchMode)
+        {
+            // Process-local only. Keep the audio clock running for timed callbacks.
+            UnityEngine.AudioListener.volume = 0f;
+            Logger.LogInfo($"Headless audio: listener volume={UnityEngine.AudioListener.volume}");
+            // Steam may start a replacement process. Limit the actual game, not Steam.
+            _batchFrame = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                process.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal;
+            }
+            catch (System.Exception ex)
+            {
+                Logger.LogWarning("Cannot reduce batch priority: " + ex.Message);
+            }
+        }
         DebugLogging = Config.Bind(
             "Diagnostics",
             "VerboseLogging",
@@ -75,17 +93,28 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Update()
     {
+        // Batch loops can run without display pacing. Yield the unused part
+        // of a 50 ms frame to other applications; don't change simulation time.
+        if (_batchFrame != null)
+        {
+            var remaining = 50L - _batchFrame.ElapsedMilliseconds;
+            if (remaining > 0) System.Threading.Thread.Sleep((int)remaining);
+            _batchFrame.Restart();
+        }
         GearSelfTest.Tick();
         MenuReview.Tick();
         SaveLoadDiagnostics.Update();
         CombatDiagnostics.Heartbeat();
         UpgradeInteraction.Update();
         ShopInspection.Update();
+        DropNotices.Tick();
     }
+
+    private void OnGUI() => DropNotices.Draw();
 
     internal static void ScheduleExistingEquipmentMigration()
     {
-        if (Instance == null || _migrationScheduled)
+        if (Instance == null || _migrationScheduled || StoryReview.Benchmark)
         {
             return;
         }
@@ -131,6 +160,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        DropNotices.Clear();
         _harmony?.UnpatchSelf();
         LegendaryTokenRegistry.Shutdown();
         GearRegistry.Shutdown();

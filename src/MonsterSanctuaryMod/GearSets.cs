@@ -34,6 +34,8 @@ internal static class GearSets
     internal static string[] Areas(GearSet set) =>
         Regions.Where(row => row.Set == set).Select(row => row.Area).ToArray();
 
+    internal static string PreferredScene(GearSet set) => Regions.First(row => row.Set == set).Scene;
+
     internal static GearSet RegionalSet(string? scene)
     {
         if (scene == null) return GearSet.None;
@@ -56,7 +58,7 @@ internal static class GearSets
     internal static GearSet Select(GearRarity rarity, GearSource source, string? scene, int ticket)
     {
         if (source == GearSource.Migration || ticket >= 36 * (int)rarity) return GearSet.None;
-        var local = source == GearSource.Vendor ? GearSet.None : RegionalSet(scene);
+        var local = source is GearSource.Vendor or GearSource.RewardBox ? GearSet.None : RegionalSet(scene);
         if (local == GearSet.None) return (GearSet)(1 + ticket % 4);
         var slot = ticket % 9;
         if (slot < 6) return local;
@@ -65,12 +67,23 @@ internal static class GearSets
         return (GearSet)(other >= (int)local ? other + 1 : other);
     }
 
+    // A notice can suggest filling a gap, never dismantling another set.
+    // -1 rejects a swap, 0 means no new tier, 2..4 identify a new bonus.
+    internal static int NoticeTier(GearSet previous, GearSet next, int matching)
+    {
+        if (previous == next) return 0;
+        if (previous != GearSet.None) return -1;
+        return matching is >= 1 and <= 3 ? matching + 1 : 0;
+    }
+
     internal static int Count(EquipmentManager? manager, GearSet set) =>
         CountWithSwap(manager, set, -1, null);
 
     internal static int CountWithSwap(EquipmentManager? manager, GearSet set, int slot, Equipment? candidate)
+        => CountPieces(manager?.Equipment, set, slot, candidate);
+
+    internal static int CountPieces(Equipment[]? slots, GearSet set, int slot = -1, Equipment? candidate = null)
     {
-        var slots = manager?.Equipment;
         if (!RandomizedModeState.Active || slots == null || set == GearSet.None) return 0;
         Equipment? Piece(int index) => index == slot ? candidate : slots[index];
         var count = 0;
@@ -83,6 +96,21 @@ internal static class GearSets
             if (!duplicate) count++;
         }
         return count;
+    }
+
+    internal static (string Label, string Body)[] LoadoutChanges(Equipment[] before, Equipment[] after)
+    {
+        var changes = new System.Collections.Generic.List<(string, string)>();
+        var text = Text;
+        foreach (GearSet set in Enum.GetValues(typeof(GearSet)))
+        {
+            if (set == GearSet.None) continue;
+            var from = CountPieces(before, set);
+            var to = CountPieces(after, set);
+            var body = text.TierChanges(set, from, to);
+            if (body.Length > 0) changes.Add(($"{text.Name(set)}: {from} -> {to}", body));
+        }
+        return changes.ToArray();
     }
 
     // The native stat preview has already restored the old item when the
@@ -131,20 +159,28 @@ internal static class GearSets
         return rows.ToArray();
     }
 
+    internal static float FlameChance(int count) => count >= 2 ? .03f : 0f;
+    internal static float FlameDamage(int count) => count >= 3 ? .10f : 0f;
+    internal static float HealthMultiplier(int frost) => frost >= 2 ? 1.05f : 1f;
+    internal static float ManaMultiplier(int blight) => blight >= 2 ? 1.06f : 1f;
+    internal static float HealingMultiplier(int dawn) => dawn >= 2 ? 1.08f : 1f;
+    internal static float ShieldMultiplier(int frost) => frost >= 3 ? 1.12f : 1f;
+    internal static float RegenMultiplier(int dawn, int blight) =>
+        (dawn >= 3 ? 1.08f : 1f) * (blight >= 3 ? 1.10f : 1f);
+
     internal static void Apply(EquipmentManager manager, ref MonsterStats stats)
     {
         var flame = Count(manager, GearSet.EternalFlame);
         var frost = Count(manager, GearSet.FrozenGuardian);
         var blight = Count(manager, GearSet.BlightedKing);
         var dawn = Count(manager, GearSet.Dawnkeeper);
-        if (dawn >= 2) stats.healMultiplicator *= 1.08f;
-        if (dawn >= 3) stats.manaRegenerationMulti *= 1.08f;
-        if (flame >= 2) stats.critChance += .03f;
-        if (flame >= 3) stats.critDamage += .10f;
-        if (frost >= 2) stats.healthMulti *= 1.05f;
-        if (frost >= 3) stats.shieldMultiplicator *= 1.12f;
-        if (blight >= 2) stats.manaMulti *= 1.06f;
-        if (blight >= 3) stats.manaRegenerationMulti *= 1.10f;
+        stats.healMultiplicator *= HealingMultiplier(dawn);
+        stats.critChance += FlameChance(flame);
+        stats.critDamage += FlameDamage(flame);
+        stats.healthMulti *= HealthMultiplier(frost);
+        stats.shieldMultiplicator *= ShieldMultiplier(frost);
+        stats.manaMulti *= ManaMultiplier(blight);
+        stats.manaRegenerationMulti *= RegenMultiplier(dawn, blight);
     }
 
     internal static int HitBonus(EquipmentManager manager, BuffManager? target)

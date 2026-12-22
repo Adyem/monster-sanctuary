@@ -13,6 +13,11 @@ internal static class GearSeed
     private static readonly uint[] Positions = new uint[4];
     internal static int Seed { get; private set; }
     internal static bool Enabled => Seed > 0;
+    internal static uint CraftPosition
+    {
+        get => Positions[(int)RollStream.Craft];
+        set => Positions[(int)RollStream.Craft] = value;
+    }
     internal static uint HuntPosition { get; set; }
     private static System.Random? unseededHunts;
 

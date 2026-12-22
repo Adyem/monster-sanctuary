@@ -31,7 +31,11 @@ try {
     Expect-Rejection { & $tool @params -Action Verify -Slot 1 } 'Legacy save'
     $legacy = $header.Replace('RGM10|','RGM9|').Split('|')[0..10] -join '|'
     $current = $header.Replace('RGM10|','RGM11|') + '|9|4294967295'
-    foreach ($fixture in $legacy, $header, $current) {
+    $keeper = $current.Replace('RGM11|','RGM12|') + '|15'
+    $stash = $keeper.Replace('RGM12|','RGM13|')
+    $build = $stash.Replace('RGM13|','RGM14|') + '|SGVhbA==:1600000000,0,0,0,0,0'
+    $augmented = $build.Replace('RGM14|','RGM15|') + '|-5:1,15:3'
+    foreach ($fixture in $legacy, $header, $current, $keeper, $stash, $build, $augmented) {
         $digest = [Security.Cryptography.SHA256]::Create()
         try { $fingerprint = [BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($fixture))).Replace('-','') }
         finally { $digest.Dispose() }

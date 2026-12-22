@@ -26,6 +26,7 @@ internal static class GearChecks
             CheckModeMenu();
             CheckModeBoundaries(modes);
             CheckBalance();
+            BalanceTrials.Run();
             CheckRegistry();
             CheckLegacySlots();
             CheckLargeRegistry();
@@ -312,6 +313,15 @@ internal static class GearChecks
                 if (affix == GearAffix.HybridOffense)
                     Near(At(10000), .7f * GearBalance.GetMagnitude(GearAffix.Attack, level, 10000, true), "Hybrid");
             }
+            Check(level == 1 || GearBalance.WeaponPower(level) > GearBalance.WeaponPower(level - 1),
+                "Weapon progression stalled");
+            foreach (var stat in new[] { GearAffix.Attack, GearAffix.Magic, GearAffix.HybridOffense })
+            {
+                Near(GearBalance.GetMagnitude(stat, level, 11500, false), 0f, "Accessory offense");
+                var item = new GearRecord { Implicit = GearAffix.Health, Affixes = { stat } };
+                var basePower = GearBalance.WeaponPower(level) * (stat == GearAffix.HybridOffense ? .7f : 1f);
+                Near(GearRegistry.RolledValue(item, 0, stat, level, 10000, true), basePower * .9f, "Family weapon budget");
+            }
             Near(LegendaryTokenDrops.GetDropChance(level, true) -
                 LegendaryTokenDrops.GetDropChance(level, false), .025f, "Champion bonus");
         }
@@ -431,15 +441,20 @@ internal static class GearChecks
             var expected = version == "RGM1"
                 ? "1600000000|11|11|8|1|0|0|0|0|0,3|8500,11500"
                 : "1600000000|11|0|8|1|0|0|0|3|0,3|8500,11500";
-            Check(File.ReadAllLines(path)[0] == "RGM11|1|1600000001" + forge + "|0|0,0,0,0|" + VendorStock.Serialize() +
-                (version == "RGM5" ? "|P16,P3" : "|") + "|0|0" &&
+            Check(File.ReadAllLines(path)[0] == "RGM15|1|1600000001" + forge + "|0|0,0,0,0|" + VendorStock.Serialize() +
+                (version == "RGM5" ? "|P16,P3" : "|") + "|0|0|0||" &&
                 File.ReadAllLines(path)[1] == expected + "|0",
                 "Migration " + version);
             Check(GearRegistry.LoadSlot(7, snapshot), "Matching snapshot " + version);
         }
         Check(GearRegistry.ParseRecord("1600000000|11|0|8|1|0|0|0|0|0,3|8500,11500|5", "RGM6") == null,
             "Invalid set accepted");
+        GearJournal.Current.KeeperWins = 13;
+        GearLoadout.Saved.Add(new GearLoadout("霜|:; Ice", new[] { id, 0, 0, 0, 0, 0 }));
         Check(GearRegistry.SaveSlot(7, out var first), "First snapshot");
+        GearJournal.Current.KeeperWins = 0;
+        Check(GearRegistry.LoadSlot(7, first) && GearJournal.Current.KeeperWins == 13, "Keeper milestones reload");
+        Check(GearLoadout.Saved.Single().Name == "霜|:; Ice" && GearLoadout.Reserved(id), "Named build reload");
         for (var i = 0; i < 3; i++)
         {
             GearRegistry.AddRecord(11, 11, 42, GearRarity.Common, LegendaryEffect.None,
@@ -477,6 +492,23 @@ internal static class GearChecks
 
     private static void CheckSetOdds()
     {
+        foreach (var level in new[] { 1, 21, 42 })
+        foreach (var cap in new[] { GearRarity.Magic, GearRarity.Rare, GearRarity.Epic, GearRarity.Legendary })
+        foreach (var target in Enum.GetValues(typeof(GearSet)).Cast<GearSet>().Skip(1))
+        {
+            var ranks = GearBalance.ShopOdds(level, cap);
+            var home = WildHunts.SetOdds(target, GearSets.PreferredScene(target), level, cap);
+            var away = WildHunts.SetOdds(target, GearSets.PreferredScene(target == GearSet.Dawnkeeper
+                ? GearSet.EternalFlame : GearSet.Dawnkeeper), level, cap);
+            var neutral = WildHunts.SetOdds(target, null, level, cap);
+            for (var i = 0; i < ranks.Length; i++)
+            {
+                var any = WildHunts.Chance * (double)ranks[i] * i / 10;
+                Check(Math.Abs(home[i] - any * 2 / 3) < 1e-7 && Math.Abs(away[i] - any / 9) < 1e-7 &&
+                    Math.Abs(neutral[i] - any / 4) < 1e-7 && (i <= (int)cap || home[i] == 0),
+                    $"Hunt set odds: {level} {cap} {target} {i}");
+            }
+        }
         var ticket = new Ticket();
         foreach (var scene in new[] { "MagmaChamber_East1", "BlueCave_West1", "AncientWoods_South1", "SunPalace_Main", "Other" })
         foreach (GearRarity rarity in Enum.GetValues(typeof(GearRarity)))
@@ -487,7 +519,7 @@ internal static class GearChecks
                 counts[(int)GearSets.Roll(rarity, source, scene, ticket)]++;
             var chance = source == GearSource.Migration ? 0 : (int)rarity * 36;
             Check(counts[0] == 360 - chance, "Total set rate");
-            var local = source == GearSource.Vendor ? 0 : scene.Split('_')[0] switch
+            var local = source is GearSource.Vendor or GearSource.RewardBox ? 0 : scene.Split('_')[0] switch
             {
                 "MagmaChamber" => 1, "BlueCave" => 2, "AncientWoods" => 3, "SunPalace" => 4, _ => 0
             };
@@ -509,12 +541,30 @@ internal static class GearChecks
             for (ticket.Index = 0; ticket.Index < 5; ticket.Index++)
                 outcomes.Add(GearFamilies.Pick(profiles, family, ticket));
             Check(outcomes.Count(a => a == preferred) == 3 && outcomes.Distinct().Count() == 3, family);
+            foreach (var preference in new GearAffix?[] { null, GearAffix.Health, GearAffix.Attack,
+                GearAffix.Magic, GearAffix.HybridOffense })
+            {
+                var total = preference.HasValue && profiles.Contains(preference.Value) ? 9 : 5;
+                outcomes.Clear();
+                for (ticket.Index = 0; ticket.Index < total; ticket.Index++)
+                    outcomes.Add(GearFamilies.Pick(profiles, family, ticket, preference));
+                foreach (var stat in profiles)
+                    Check(Math.Abs(GearFamilies.OffenseChance(family, preference, stat) -
+                        (double)outcomes.Count(a => a == stat) / total) < 1e-8, "Hunting profile odds");
+            }
         }
+        var resources = new List<GearAffix> { GearAffix.Mana, GearAffix.ManaRegeneration, GearAffix.Health };
+        var tome = new List<GearAffix>();
+        for (ticket.Index = 0; ticket.Index < 7; ticket.Index++)
+            tome.Add(GearFamilies.Pick(resources, "Tome", ticket));
+        Check(tome.Count(a => a == GearAffix.Mana) == 3 && tome.Count(a => a == GearAffix.ManaRegeneration) == 3,
+            "Tome mana weighting");
         var random = new System.Random(57);
         foreach (var item in GameController.Instance.WorldData.Referenceables.OfType<Equipment>()
             .Where(item => !item.IsRelic && item.UpgradesFrom == null))
         {
             var weapon = item.Type == Equipment.EquipmentType.Weapon;
+            Check(GearFamilies.ValidPreferences(item.name, weapon), "Ineligible family preference: " + item.name);
             foreach (GearRarity rarity in Enum.GetValues(typeof(GearRarity)))
             {
                 var stats = GearGenerator.RollAffixes(weapon, rarity, random, item.name);
@@ -543,6 +593,9 @@ internal static class GearChecks
                 LegendaryEffect.PhoenixOath, 0, stats, rolls);
             item.Favourite = i % 3 == 0;
             item.Locked = i % 5 == 0;
+            item.Stashed = i % 7 == 0;
+            if (i % 3 == 0) item.Gem = GearForge.Gems[i / 3 % GearForge.Gems.Length];
+            if (i % 5 == 0) item.Enchant = GearAffix.HealingEffect;
             item.Set = (GearSet)(i % 5);
             if (i % 2 == 0) item.Implicit = GearAffix.CritChance;
             expected[i] = GearRegistry.SerializeRecord(item);
@@ -558,8 +611,10 @@ internal static class GearChecks
         Check(GearRegistry.SaveSlot(12, out var small, retained) && small != first &&
             GearRegistry.LoadSlot(12, small), "Large snapshot pruning");
         for (var i = 0; i < count; ++i)
-            Check(GearRegistry.IsKnownGeneratedId(GearRegistry.FirstGeneratedId + i) == (i % 4 == 0),
+            Check(GearRegistry.IsKnownGeneratedId(GearRegistry.FirstGeneratedId + i) == (i % 4 == 0 || i % 7 == 0),
                 "Pruned wrong ID");
+        Check(GearRegistry.Stash.Count() == 715 && GearRegistry.Stash.All(r =>
+            GearRegistry.SerializeRecord(r) == expected[r.Id - GearRegistry.FirstGeneratedId]), "Stash pruning changed ownership");
         var next = GearRegistry.AddRecord(11, 11, 1, GearRarity.Legendary,
             LegendaryEffect.PhoenixOath, 0, stats, rolls);
         Check(next.Id == GearRegistry.FirstGeneratedId + count, "Recycled ID after pruning");
@@ -598,6 +653,8 @@ internal static class GearChecks
 
     private static Equipment Create(Equipment template, int level, params GearAffix[] affixes)
     {
+        if (template.ID <= 0 || GearRegistry.IsGeneratedId(template.ID))
+            throw new InvalidOperationException($"Invalid test template {template.name} ({template.ID})");
         var record = GearRegistry.AddRecord(template.ID, template.ID, level, (GearRarity)(affixes.Length - 1),
             LegendaryEffect.None, 0, affixes, affixes.Select(_ => 10000).ToArray());
         return GearRegistry.GetOrCreateEquipment(record.Id) ?? throw new Exception("Test item missing");
@@ -617,6 +674,43 @@ internal static class GearChecks
         {
             active.SetValue(team, new List<Monster> { leader }, null);
             team.Inactive = new List<Monster> { reserve };
+            var farm = AccessTools.Property(typeof(MonsterManager), "FarmMonsters");
+            var residents = team.FarmMonsters;
+            var flags = AccessTools.Field(typeof(ProgressManager), "Bools");
+            var story = flags.GetValue(ProgressManager.Instance);
+            try
+            {
+                GearRegistry.ResetSession();
+                RandomizedModeState.Active = true;
+                var crew = new List<Monster> { leader, reserve, leader };
+                farm.SetValue(team, crew, null);
+                flags.SetValue(ProgressManager.Instance, new List<string>());
+                GearForge.CollectFarm(crew);
+                Check(GearForge.Balance.Scrap == 0, "Early farm income");
+                flags.SetValue(ProgressManager.Instance, new List<string> { "AbandonedTowerFinalEvent" });
+                Check(GearForge.FarmYield(crew).Equals(new ForgeMaterials(2)), "Duplicate farm resident");
+                crew.Add(host.AddComponent<Monster>());
+                crew.Add(host.AddComponent<Monster>());
+                VendorStock.BeginEncounter();
+                VendorStock.FinishEncounter(false);
+                VendorStock.Restock();
+                for (var win = 1; win <= 10; win++)
+                {
+                    VendorStock.BeginEncounter();
+                    VendorStock.FinishEncounter(true);
+                    VendorStock.FinishEncounter(true);
+                    Check(GearForge.Balance.Equals(win == 10 ? new ForgeMaterials(3, 1) : default),
+                        "Farm restock timing or duplicate payout");
+                }
+                Check(GearRegistry.SaveSlot(10, out var delivery, new HashSet<int>()) &&
+                    GearRegistry.LoadSlot(10, delivery) && GearForge.Balance.Equals(new ForgeMaterials(3, 1)) &&
+                    VendorStock.Wins == 0, "Farm supplies or restock progress lost");
+            }
+            finally
+            {
+                farm.SetValue(team, residents, null);
+                flags.SetValue(ProgressManager.Instance, story);
+            }
             foreach (var seed in new[] { 0, 789 })
             {
                 leader.Level = 15;
@@ -642,7 +736,7 @@ internal static class GearChecks
                 var legacy = Path.Combine(GearRegistry.TestDirectory!, "slot-10.gear");
                 var lines = File.ReadAllLines(legacy);
                 var modern = lines.ToArray();
-                lines[0] = string.Join("|", lines[0].Split('|').Take(11)).Replace("RGM11|", "RGM8|");
+                lines[0] = string.Join("|", lines[0].Split('|').Take(11)).Replace("RGM15|", "RGM8|");
                 for (int i = 1; i < lines.Length; i++)
                     lines[i] = string.Join("|", lines[i].Split('|').Take(12));
                 File.WriteAllLines(legacy, lines);
@@ -933,13 +1027,60 @@ internal static class GearChecks
         PendingGearTransfers.QueueInventoryGrant(accessory, ring);
         Check(PendingGearTransfers.TryTakeInventoryGrant(accessory, out var grant) && grant == ring &&
             !PendingGearTransfers.TryTakeInventoryGrant(accessory, out _), "Duplicate reward");
-        Check(first.GetTooltip(0).Contains($"{GearTerms.Current.Rerolls}: 0") && first.Attack == 84 && first.Magic == 84, "Hybrid tooltip");
+        Check(first.GetTooltip(0).Contains($"{GearTerms.Current.Rerolls}: 0") && first.Attack == 210 && first.Magic == 210, "Hybrid tooltip");
         Plugin.ModLog.LogInfo("[GearSelfTest] Inventory, tokens and reward ordering passed.");
     }
 
     // The game's AddItem path also invokes platform achievements. Suppress that
     // callback only while granting synthetic rewards to the disposable inventory.
     private static bool IgnoreTestAcquisition() => false;
+
+    private static void CheckPlusRoster(InventoryManager inventory, Equipment weapon)
+    {
+        var modes = GameModeManager.Instance;
+        var relics = modes.RelicMode;
+        var team = PlayerController.Instance.Monsters;
+        var actor = BalanceTrials.Spawn(BalanceTrials.Builds[0]);
+        var journal = GearJournal.Current;
+        try
+        {
+            GearJournal.Current = new GearJournal();
+            team.Active.Add(actor);
+            modes.RelicMode = true;
+            var item = GearGenerator.Generate(weapon, 42, GearSource.Chest, GearRarity.Legendary);
+            if (!GearRegistry.TryGetRecord(item, out var record)) throw new Exception("Missing NG+ weapon");
+            var donor = RelicEchoCatalog.GetRelics().First(e =>
+                e.Type == Equipment.EquipmentType.Weapon && !e.CanEquip(actor));
+            record.RelicEchoEquipmentId = donor.ID;
+            record.Favourite = record.Locked = true;
+            modes.RelicMode = false;
+            Check(GearRegistry.RefreshEquipment(item, record) && item.CanEquip(actor), "Dormant Echo restricted gear");
+            actor.Equipment.Equipment[0] = item;
+            PlusRosterPatch.Postfix();
+            Check(actor.Equipment.Equipment[0] == item && inventory.Weapons.Count == 0, "NG+ removed legal gear");
+            modes.RelicMode = true;
+            Check(GearRegistry.RefreshEquipment(item, record) && !item.CanEquip(actor), "Active Echo did not restrict gear");
+            RandomizedModeState.Active = false;
+            PlusRosterPatch.Postfix();
+            Check(actor.Equipment.Equipment[0] == item && inventory.Weapons.Count == 0, "Vanilla NG+ touched equipment");
+            RandomizedModeState.Active = true;
+            PlusRosterPatch.Postfix();
+            PlusRosterPatch.Postfix();
+            Check(actor.Equipment.Equipment[0] == null && inventory.Weapons.Count == 1 &&
+                inventory.Weapons[0].Equipment == item && inventory.Weapons[0].Quantity == 1 &&
+                record.Favourite && record.Locked && record.RelicEchoEquipmentId == donor.ID &&
+                GearJournal.Current.FoundEcho(donor.ID), "NG+ lost or duplicated incompatible gear");
+        }
+        finally
+        {
+            RandomizedModeState.Active = true;
+            modes.RelicMode = relics;
+            GearJournal.Current = journal;
+            team.Active.Remove(actor);
+            Object.Destroy(actor.gameObject);
+            inventory.Clear();
+        }
+    }
 
     private static void CheckRewards(InventoryManager inventory, Equipment weapon, Equipment accessory)
     {
@@ -959,29 +1100,29 @@ internal static class GearChecks
             Check(inventory.GetItemQuantity(weapon, 0) == 2, "Ordinary save was randomized");
             inventory.Clear();
             RandomizedModeState.Active = true;
-            CheckTransactions(inventory, weapon);
+            CheckTransactions(inventory, weapon, accessory);
+            inventory.Clear();
+            harmony.Patch(AccessTools.Method(typeof(AchievementsManager), "OnEquipMonster"),
+                prefix: new HarmonyMethod(typeof(GearChecks), nameof(IgnoreTestAcquisition)));
+            CheckPlusRoster(inventory, weapon);
             CheckFallback(inventory, weapon, accessory);
+            CheckLoadouts(inventory, weapon, accessory);
+            CheckBattleBatch(inventory, weapon, accessory);
             CheckForge(inventory, weapon, accessory);
             CheckScaling(inventory, weapon);
             inventory.Clear();
             CheckLootFilter(inventory, weapon);
-            RandomizedModeState.VendorReveals.Clear();
-            RandomizedModeState.VendorPurchaseInProgress = true;
-            VendorStock.Quote = VendorStock.Offer(inventory.gameObject, accessory);
-            Check(GearRegistry.TryGetRecord(VendorStock.Quote, out var shown) && !shown.Favourite && !shown.AwaitingDelivery,
+            CheckContainers(inventory, weapon, accessory);
+            var sample = VendorStock.Offer(inventory.gameObject, accessory);
+            Check(GearRegistry.TryGetRecord(sample, out var shown) && !shown.Favourite && !shown.AwaitingDelivery,
                 "Preview incorrectly eligible for auto favourite");
-            inventory.AddItem(accessory, 1, 0);
-            VendorStock.Quote = null;
-            RandomizedModeState.VendorPurchaseInProgress = false;
+            inventory.AddItem(VendorStock.Copy(sample), 1, 0);
             Check(inventory.Accessories.Count == 1 && inventory.Accessories[0].Quantity == 1,
                 "Vendor delivered incorrect quantity");
-            var names = RandomizedModeState.VendorReveals.ToList();
             foreach (var entry in inventory.Accessories)
                 Check(GearRegistry.TryGetRecord(entry.Equipment, out var record) &&
-                    record.Favourite && !record.Locked && record.ItemLevel == GearGenerator.GetPartyItemLevel() &&
-                    names.Remove($"{entry.Item.GetName()}   /   {GearRegistry.TooltipHeader(record)}"),
-                    "Vendor reveal differed from purchased item");
-            Check(names.Count == 0, "Surplus vendor reveals");
+                    record.Favourite && !record.Locked && record.ItemLevel == GearGenerator.GetPartyItemLevel(),
+                    "Vendor copy did not receive delivery filter");
             var rewards = new List<InventoryItem>();
             CombatController.Instance.AddRewardItem(rewards, weapon, 3, 0);
             Check(rewards.Count == 3 && inventory.Weapons.Count == 3, "Combat quantity");
@@ -1002,6 +1143,115 @@ internal static class GearChecks
             RandomizedModeState.VendorPurchaseInProgress = false;
             RandomizedModeState.VendorReveals.Clear();
             harmony.UnpatchSelf();
+        }
+    }
+
+    private static void CheckContainers(InventoryManager inventory, Equipment weapon, Equipment accessory)
+    {
+        var host = new GameObject("Gear container fixtures");
+        host.SetActive(false);
+        var popup = PopupController.Instance;
+        var displayed = AccessTools.Field(typeof(PopupController), "displayedItem");
+        var all = popup.UsedOpenAll;
+        var probe = new Harmony("com.adyem.randomizedgear.chestfixture");
+        var seed = GearSeed.Seed;
+        var state = GearSeed.Serialize();
+        var cursor = GearSeed.HuntPosition;
+        try
+        {
+            // The title scene has no map or key display. Only bypass its redraw.
+            probe.Patch(AccessTools.Method(typeof(MinimapView), "UpdateKeys"),
+                prefix: new HarmonyMethod(typeof(GearChecks), nameof(IgnoreTestAcquisition)));
+            var chest = host.AddComponent<Chest>();
+            var grant = AccessTools.Method(typeof(Chest), "GrantItemReward");
+            var world = GameController.Instance.WorldData;
+            var box = Object.Instantiate(world.Referenceables.OfType<LootBox>().First(), host.transform);
+            box.SFXGetReward = null!;
+            var open = AccessTools.Method(typeof(LootBox), "GrantReward");
+            GearSeed.Start(5519);
+            RandomizedModeState.Active = false;
+            chest.Quantity = 3;
+            grant.Invoke(chest, new object[] { weapon, 0 });
+            Check(displayed.GetValue(popup) == (object)weapon && inventory.GetItemQuantity(weapon, 0) == 3 &&
+                GearSeed.Serialize() == "5519|0,0,0,0", "Vanilla chest changed");
+            popup.Close();
+            inventory.Clear();
+            RandomizedModeState.Active = true;
+            var unrelated = Create(weapon, 4, GearAffix.Attack);
+            PendingGearTransfers.QueuePopupReveal(weapon, unrelated);
+            grant.Invoke(chest, new object[] { weapon, 0 });
+            var shown = (Equipment)displayed.GetValue(popup);
+            Check(popup.IsOpen && shown != unrelated && inventory.GetItemQuantity(shown, 0) == 1 &&
+                inventory.Weapons.Count == 3 && inventory.Weapons.Select(row => row.Equipment.ID).Distinct().Count() == 3 &&
+                GearSeed.Serialize() == "5519|3,0,0,0", "Chest preview, unique IDs or cursor");
+            Check(PendingGearTransfers.TryTakePopupReveal(weapon, out var saved) && saved == unrelated,
+                "Chest consumed an unrelated scripted popup");
+            foreach (var row in inventory.Weapons)
+                Check(row.Quantity == 1 && GearRegistry.TryGetRecord(row.Equipment, out var record) &&
+                    record.ItemLevel == GearGenerator.GetWorldItemLevel() && record.Favourite &&
+                    record.RollBasisPoints.All(v => v >= 9500 && v <= 11500), "Chest quality or delivery");
+            popup.Close();
+            var material = world.Referenceables.OfType<CraftMaterial>().First();
+            grant.Invoke(chest, new object[] { material, 0 });
+            Check(inventory.GetItemQuantity(material, 0) == 3 && displayed.GetValue(popup) == (object)material,
+                "Guaranteed chest material changed");
+            popup.Close();
+            inventory.AddItem(box, 3, 0);
+            popup.UsedOpenAll = true;
+            box.Loot = new List<GameObject> { accessory.gameObject };
+            for (var index = 1; index <= 2; index++)
+            {
+                open.Invoke(box, null);
+                var drop = (Equipment)displayed.GetValue(popup);
+                Check(inventory.GetItemQuantity(box, 0) == 3 - index && inventory.Accessories.Count == index &&
+                    inventory.GetItemQuantity(drop, 0) == 1 && GearRegistry.TryGetRecord(drop, out var record) &&
+                    record.Favourite && record.ItemLevel == GearGenerator.GetPartyItemLevel() &&
+                    record.RollBasisPoints.All(v => v >= 9000 && v <= 11500), "Box preview or payment");
+                popup.Close();
+            }
+            box.Loot = new List<GameObject> { material.gameObject };
+            open.Invoke(box, null);
+            Check(inventory.GetItemQuantity(box, 0) == 0 && inventory.GetItemQuantity(material, 0) == 4 &&
+                displayed.GetValue(popup) == (object)material && GearSeed.Serialize() == "5519|5,0,0,0",
+                "Non-equipment box consumption or cursor");
+            popup.Close();
+            inventory.Clear();
+            var oldRow = new InventoryItem { Item = weapon, Quantity = 1 };
+            var rows = new List<InventoryItem> { oldRow };
+            var donation = new ArmyRewards(rows, false);
+            donation.Grant(inventory, weapon, 1, 0);
+            Check(inventory.GetItemQuantity(weapon, 0) == 1 && GearSeed.Serialize() == "5519|5,0,0,0",
+                "Army rerolled returned equipment");
+            rows.Clear();
+            var reward = new InventoryItem { Item = weapon, Quantity = 2 };
+            rows.Add(reward);
+            donation.Grant(inventory, weapon, 2, 0);
+            Check(reward.Item == weapon && reward.Quantity == 2, "Army changed discovery item");
+            donation.Reveal();
+            Check(rows.Count == 2 && rows[0].Item != rows[1].Item && rows.All(row =>
+                GearRegistry.IsGenerated(row.Equipment) && inventory.GetItemQuantity(row.Item, 0) == 1) &&
+                GearSeed.Serialize() == "5519|7,0,0,0", "Army receipt mismatch");
+            rows.Clear();
+            var army = new ArmyRewards(rows, true);
+            rows.Add(new InventoryItem { Item = material, Quantity = 2 });
+            army.Reveal();
+            army.Reveal();
+            Check(rows.Count == 2 && rows[0].Item == material && rows[0].Quantity == 2 &&
+                GearRegistry.TryGetRecord(rows[1].Equipment, out var prize) && prize.Rarity == GearProgression.Current &&
+                inventory.GetItemQuantity(rows[1].Item, 0) == 1, "Army milestone bonus");
+            Plugin.ModLog.LogInfo("[GearSelfTest] Army grants, containers and receipt identity passed.");
+        }
+        finally
+        {
+            if (popup.IsOpen) popup.Close();
+            popup.UsedOpenAll = all;
+            probe.UnpatchSelf();
+            RandomizedModeState.Active = true;
+            inventory.Clear();
+            Object.Destroy(host);
+            GearSeed.Start(seed);
+            if (seed != 0) GearSeed.Restore(("RGM7|1|1600000000|0|0|0||" + state).Split('|'));
+            GearSeed.HuntPosition = cursor;
         }
     }
 
@@ -1026,6 +1276,7 @@ internal static class GearChecks
             throw new Exception("Invalid modifier accepted: " + bad);
         }
         LootFilter.Current = new LootFilter(GearRarity.Common, 1, 0, "");
+        DropNotices.Configure(true, GearRarity.Common, true, true);
         var drop = GearGenerator.Generate(weapon, 20, GearSource.Chest);
         if (!GearRegistry.TryGetRecord(drop, out var item)) throw new Exception("Missing filter fixture");
         Check(!item.Favourite && item.AwaitingDelivery, "Undelivered item marked");
@@ -1033,15 +1284,38 @@ internal static class GearChecks
         inventory.AddItem(drop, 1, 0);
         Check(item.Favourite && !item.Locked && !item.AwaitingDelivery && GearSeed.Serialize() == seed &&
             !GearForge.Dismantle(new[] { drop }), "Chest favourite protection");
+        Check(DropNotices.Next(inventory) == drop && DropNotices.Next(inventory) == null, "Duplicate or missing notice");
         item.Favourite = false;
         inventory.RemoveItem(drop, 1, 0);
         EquipmentReturnPatch.ReturnOwned(inventory, drop, 1, 0);
-        Check(!item.Favourite, "Manual choice lost on return");
+        Check(!item.Favourite && DropNotices.Next(inventory) == null, "Manual choice lost on return");
         inventory.Clear();
         var migrated = GearGenerator.Generate(weapon, 20, GearSource.Migration);
         inventory.AddItem(migrated, 1, 0);
         Check(GearRegistry.TryGetRecord(migrated, out var old) && !old.Favourite && !old.AwaitingDelivery,
             "Migration applied loot filter");
+        Check(DropNotices.Next(inventory) == null, "Migration emitted a notice");
+        LootFilter.Current = null;
+        var unstarred = GearGenerator.Generate(weapon, 20, GearSource.Chest);
+        inventory.AddItem(unstarred, 1, 0);
+        Check(DropNotices.Next(inventory) == null && inventory.GetItemQuantity(unstarred, 0) == 1, "Hidden drop lost");
+        DropNotices.Configure(true, GearRarity.Magic, false, false);
+        var plain = GearGenerator.Generate(weapon, 20, GearSource.Combat, GearRarity.Common);
+        var sold = GearGenerator.Generate(weapon, 20, GearSource.Combat, GearRarity.Magic);
+        var kept = GearGenerator.Generate(weapon, 20, GearSource.RewardBox, GearRarity.Magic);
+        foreach (var piece in new[] { plain, sold, kept }) inventory.AddItem(piece, 1, 0);
+        inventory.RemoveItem(sold, 1, 0);
+        Check(DropNotices.Next(inventory) == kept && DropNotices.Next(inventory) == null &&
+            inventory.GetItemQuantity(plain, 0) == 1, "Notice threshold or stale delivery");
+        var offer = GearGenerator.Generate(weapon, 20, GearSource.Vendor, GearRarity.Magic);
+        var owned = VendorStock.Copy(offer);
+        inventory.AddItem(owned, 1, 0);
+        Check(DropNotices.Next(inventory) == owned && DropNotices.Next(inventory) == null, "Vendor notice");
+        inventory.RemoveItem(owned, 1, 0);
+        EquipmentReturnPatch.ReturnOwned(inventory, owned, 1, 0);
+        Check(DropNotices.Next(inventory) == null, "Reannounced owned item");
+        DropNotices.Configure(false, GearRarity.Rare, false, true);
+        LootFilter.Current = new LootFilter(GearRarity.Common, 1, 0, "");
         inventory.Clear();
     }
 
@@ -1069,7 +1343,7 @@ internal static class GearChecks
             {
                 var monster = GameController.Instance.WorldData.Referenceables.OfType<Monster>()
                     .FirstOrDefault(m => m.Name == species);
-                Check(monster != null && WildHunts.Hint(species).Contains("10%"), "Missing hunting page: " + species);
+                Check(monster != null && WildHunts.Hint(monster).Contains("10%"), "Missing hunting page: " + species);
                 enemies.SetValue(combat, new List<Monster> { monster!, monster! }, null);
                 var start = GearSeed.HuntPosition;
                 for (var n = 0; n < 100 && rows.Count == 0; n++)
@@ -1095,6 +1369,55 @@ internal static class GearChecks
             GearSeed.Start(seed);
             if (seed != 0) GearSeed.Restore(("RGM7|1|1600000000|0|0|0||" + state).Split('|'));
             GearSeed.HuntPosition = cursor;
+        }
+    }
+
+    private static void CheckKeepers(CombatController combat, InventoryManager inventory)
+    {
+        var won = combat.WonCombat;
+        var cap = GearProgression.PracticeCap;
+        var journal = GearJournal.Current;
+        var fight = combat.CurrentEncounter;
+        try
+        {
+            GearJournal.Current = new GearJournal();
+            combat.WonCombat = true;
+            foreach (EEncounterType type in Enum.GetValues(typeof(EEncounterType)))
+            {
+                if (type == EEncounterType.KeeperBattle) continue;
+                fight.EncounterType = type;
+                Check(PrizeDrops.PayKeeper(combat) == null, "Keeper payout for " + type);
+            }
+            fight.EncounterType = EEncounterType.KeeperBattle;
+            combat.WonCombat = false;
+            Check(PrizeDrops.PayKeeper(combat) == null, "Keeper loss");
+            combat.WonCombat = true;
+            combat.RetreatedCombat = true;
+            Check(PrizeDrops.PayKeeper(combat) == null, "Keeper retreat");
+            combat.RetreatedCombat = false;
+            RandomizedModeState.Active = false;
+            Check(PrizeDrops.PayKeeper(combat) == null, "Keeper mode off");
+            RandomizedModeState.Active = true;
+            for (var i = 1; i <= 4; i++)
+            {
+                GearProgression.PracticeCap = (GearRarity)i;
+                var item = PrizeDrops.PayKeeper(combat);
+                Check(item != null && inventory.GetItemQuantity(item, 0) == 1 &&
+                    GearRegistry.TryGetRecord(item, out var record) && record.ItemLevel == 35 &&
+                    record.Rarity == (GearRarity)i && GearGenerator.PoolOf(record.LegendaryEffect) == PowerPool.Standard,
+                    "Keeper reward tier " + i);
+                PrizeDrops.BeginCombat();
+                Check(PrizeDrops.PayKeeper(combat) == null && GearJournal.Current.KeeperWins == (1 << i) - 1,
+                    "Repeat Keeper milestone " + i);
+            }
+        }
+        finally
+        {
+            GearJournal.Current = journal;
+            combat.WonCombat = won;
+            combat.RetreatedCombat = false;
+            RandomizedModeState.Active = true;
+            GearProgression.PracticeCap = cap;
         }
     }
 
@@ -1153,6 +1476,7 @@ internal static class GearChecks
             PrizeDrops.Show(rows);
             fight.VariableLevel = false;
             CheckHunts(combat, rows, inventory);
+            CheckKeepers(combat, inventory);
             fight.EncounterType = EEncounterType.OnlineBattle;
             PrizeDrops.Show(rows);
             fight.EncounterType = EEncounterType.Champion;
@@ -1444,6 +1768,173 @@ internal static class GearChecks
         }
     }
 
+    private static Equipment? blockedRemoval;
+    private static bool AllowTestRemoval(BaseItem __0) => __0 != blockedRemoval;
+
+    private static bool observedDonorRemoval;
+    private static void InterruptDonorRemoval(InventoryManager __instance, BaseItem __0)
+    {
+        if (blockedRemoval != null && __0 == blockedRemoval)
+        {
+            observedDonorRemoval = !__instance.Weapons.Concat(__instance.Accessories).Any(row => row.Item == __0);
+            throw new InvalidOperationException("Simulated interruption after donor removal");
+        }
+    }
+
+    private static bool observedWithdrawal;
+    private static void InterruptWithdrawal(InventoryManager __instance, BaseItem __0)
+    {
+        if (blockedRemoval == null || __0 != blockedRemoval) return;
+        observedWithdrawal = __instance.GetItemQuantity(__0, 0) == 1;
+        throw new InvalidOperationException("Simulated interruption after withdrawal");
+    }
+
+    private static void CheckInterruptedStash(InventoryManager bag, Equipment gear, GearRecord record, bool store)
+    {
+        var weapons = bag.Weapons.ToArray();
+        var accessories = bag.Accessories.ToArray();
+        var quantities = weapons.Concat(accessories).Select(row => row.Quantity).ToArray();
+        var prior = GearRegistry.SerializeRecord(record);
+        var probe = new Harmony("com.adyem.randomizedgear.stashfixture");
+        try
+        {
+            observedDonorRemoval = observedWithdrawal = false;
+            blockedRemoval = gear;
+            probe.Patch(AccessTools.Method(typeof(InventoryManager), store ? "RemoveItem" : "AddItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), store ? nameof(InterruptDonorRemoval) : nameof(InterruptWithdrawal)));
+            Check(!GearStash.Move(gear, record, store) && (store ? observedDonorRemoval : observedWithdrawal) &&
+                record.Stashed != store && prior == GearRegistry.SerializeRecord(record) &&
+                bag.Weapons.SequenceEqual(weapons) && bag.Accessories.SequenceEqual(accessories) &&
+                bag.Weapons.Concat(bag.Accessories).Select(row => row.Quantity).SequenceEqual(quantities) &&
+                bag.GetItemQuantity(gear, 0) == (store ? 1 : 0), "Interrupted stash move changed inventory");
+        }
+        finally
+        {
+            blockedRemoval = null;
+            probe.UnpatchSelf();
+        }
+    }
+
+    private static void CheckInterruptedDisenchant(InventoryManager bag, Equipment donor, GearAffix stat)
+    {
+        var weapons = bag.Weapons.ToArray();
+        var accessories = bag.Accessories.ToArray();
+        var quantities = weapons.Concat(accessories).Select(row => row.Quantity).ToArray();
+        var stock = GearForge.SerializeStock();
+        var funds = GearForge.Serialize();
+        var journal = GearJournal.Current.Serialize();
+        var probe = new Harmony("com.adyem.randomizedgear.donorfixture");
+        try
+        {
+            observedDonorRemoval = false;
+            blockedRemoval = donor;
+            probe.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptDonorRemoval)));
+            Check(!GearForge.Disenchant(donor, stat) && observedDonorRemoval && bag.Weapons.SequenceEqual(weapons) &&
+                bag.Accessories.SequenceEqual(accessories) && bag.GetItemQuantity(donor, 0) == 1 &&
+                bag.Weapons.Concat(bag.Accessories).Select(row => row.Quantity).SequenceEqual(quantities) &&
+                GearForge.SerializeStock() == stock && GearForge.Serialize() == funds &&
+                GearJournal.Current.Serialize() == journal, "Interrupted disenchant changed bags or forge");
+        }
+        finally
+        {
+            blockedRemoval = null;
+            probe.UnpatchSelf();
+        }
+    }
+
+    private static void CheckBattleBatch(InventoryManager inventory, Equipment weapon, Equipment accessory)
+    {
+        var probe = new Harmony("com.adyem.randomizedgear.batchfixture");
+        var popup = MultiChoicePopup.Instance;
+        var before = GearForge.Balance;
+        var seed = GearSeed.Serialize();
+        var resumes = 0;
+        var rows = new List<InventoryItem>();
+        GearRecord Add(Equipment source, params GearAffix[] stats)
+        {
+            var item = Create(source, 25, stats);
+            inventory.AddItem(item, 1, 0);
+            rows.Add(new InventoryItem { Item = item, Quantity = 1 });
+            if (!GearRegistry.TryGetRecord(item, out var record)) throw new Exception("Missing batch fixture");
+            return record;
+        }
+        try
+        {
+            inventory.Clear();
+            BattleSalvage.Batch = true;
+            BattleSalvage.Through = GearRarity.Magic;
+            BattleSalvage.KeepRoll = 105;
+            for (int i = 0; i < 5; i++) Add(weapon, GearAffix.Attack);
+            var last = Add(accessory, GearAffix.Health, GearAffix.Mana);
+            Add(weapon, GearAffix.Attack).Locked = true;
+            Add(accessory, GearAffix.Mana).Favourite = true;
+            Add(accessory, GearAffix.Health).Set = GearSet.Dawnkeeper;
+            Add(accessory, GearAffix.DamageReduction);
+            Add(weapon, GearAffix.Attack, GearAffix.Mana, GearAffix.Health);
+            Add(weapon, GearAffix.Magic).RollBasisPoints[0] = 10500;
+            Add(weapon, GearAffix.Attack);
+            GearInventory.Pinned = rows.Last().Equipment;
+            var unrelated = Create(weapon, 5, GearAffix.Magic);
+            inventory.AddItem(unrelated, 1, 0);
+            probe.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                prefix: new HarmonyMethod(typeof(GearChecks), nameof(AllowTestRemoval)));
+            var weapons = inventory.Weapons.ToArray();
+            var accessories = inventory.Accessories.ToArray();
+            for (int pass = 0; pass < 5; pass++)
+            {
+                var show = BattleSalvage.Wrap(rows, new List<InventoryItem> { rows[0] }, () => resumes++);
+                show();
+                Check(popup.IsOpen && popup.MenuList.DisplayableItemCount == 6 &&
+                    popup.MenuList.CurrentSelected.Text.text == ForgeText.Current.KeepAll, "Unsafe batch default");
+                if (pass == 0) GearSelfTest.Select(0);
+                else
+                {
+                    GearSelfTest.Select(5);
+                    GearSelfTest.Select(1);
+                    GearSelfTest.Select(0);
+                    Check(popup.MenuList.DisplayableItemCount == 5 && popup.MenuList.CurrentIndex == 0,
+                        "Inspection lost page or batch exclusions");
+                    GearSelfTest.Select(1);
+                    GearSelfTest.Select(1);
+                    GearSelfTest.Select(3);
+                    GearSelfTest.Select(5);
+                    GearSelfTest.Select(1);
+                    Check(popup.MenuList.Lists.SelectMany(g => g).Any(r =>
+                        r.Text.text == ForgeText.Current.ToggleSalvage(false)), "Battle exclusion lost across pages");
+                    GearSelfTest.Select(pass == 4 ? 0 : 1);
+                    GearSelfTest.Select(4);
+                    Check(popup.MenuList.CurrentSelected.Text.text == ForgeText.Current.Cancel, "Unsafe batch confirm");
+                    last.Locked = pass == 2;
+                    blockedRemoval = pass == 3 ? rows[5].Equipment : null;
+                    GearSelfTest.Select(pass == 1 ? 0 : 1);
+                    last.Locked = false;
+                    blockedRemoval = null;
+                }
+                show();
+                Check(resumes == pass + 1 && !popup.IsOpen && GearSeed.Serialize() == seed, "Batch resume or RNG");
+                if (pass < 4)
+                    Check(inventory.Weapons.SequenceEqual(weapons) && inventory.Accessories.SequenceEqual(accessories) &&
+                        weapons.Concat(accessories).All(e => e.Quantity == 1) && GearForge.Balance.Equals(before),
+                        "Partial batch or stale confirmation " + pass);
+            }
+            Check(GearForge.Balance.Equals(before + new ForgeMaterials(6)) &&
+                rows.Take(6).Select((e,i) => inventory.GetItemQuantity(e.Item, 0) == (i == 4 ? 1 : 0)).All(ok => ok) &&
+                rows.Skip(6).All(e => inventory.GetItemQuantity(e.Item, 0) == 1) &&
+                inventory.GetItemQuantity(unrelated, 0) == 1, "Battle batch changed unrelated loot");
+            Plugin.ModLog.LogInfo("[GearSelfTest] Battle batch preview, protection, rollback and payout passed.");
+        }
+        finally
+        {
+            probe.UnpatchSelf();
+            blockedRemoval = null;
+            BattleSalvage.Batch = false;
+            GearInventory.Pinned = null;
+            inventory.Clear();
+            GearForge.Reset();
+        }
+    }
+
     private static void CheckBattleSalvage(InventoryManager inventory, Equipment drop, Equipment legendary)
     {
         var popup = MultiChoicePopup.Instance;
@@ -1496,6 +1987,311 @@ internal static class GearChecks
             Check(!popup.IsOpen && resumes == pass + 1 && inventory.GetItemQuantity(legendary, 0) == 1 &&
                 inventory.GetItemQuantity(drop, 0) == (pass == 3 ? 0 : 1) &&
                 (pass == 3 || balance == GearForge.Serialize()), "Battle salvage settlement or double resume");
+        }
+    }
+
+    private static void CheckForecast(Monster wearer, Equipment old, Equipment next)
+    {
+        var host = new GameObject("Forecast fixture");
+        host.SetActive(false);
+        var target = host.AddComponent<Monster>();
+        target.CustomName = true;
+        target.Name = "Sparring";
+        target.Level = 10;
+        target.CurrentStats = new MonsterStats { health = 1000, defense = 140, damageReduction = 1,
+            massAttackReduction = .8f, wildMonsterDamageReduction = 1 };
+        var buffs = host.AddComponent<BuffManager>();
+        AccessTools.Field(typeof(BuffManager), "CurrentBuffs").SetValue(buffs, new int[64]);
+        AccessTools.Field(typeof(BuffManager), "CurrentDebuffs").SetValue(buffs, new int[64]);
+        AccessTools.Property(typeof(Monster), "BuffManager").SetValue(target, buffs, null);
+        var party = PlayerController.Instance.Monsters.Active;
+        var skills = wearer.SkillManager;
+        var actions = AccessTools.Property(typeof(SkillManager), "Actions");
+        var saved = skills.Actions;
+        var stats = wearer.CurrentStats;
+        var slots = wearer.Equipment.Equipment.ToArray();
+        var cursor = GearSeed.Serialize();
+        var learned = new List<BaseAction>();
+        ActionDamage Attack(string name, bool area)
+        {
+            var obj = new GameObject(name);
+            obj.transform.SetParent(host.transform);
+            var skill = obj.AddComponent<BaseAction>();
+            skill.Name = name;
+            skill.Caster = wearer;
+            skill.TargetType = area ? ETargetType.AllEnemies : ETargetType.SingleEnemy;
+            learned.Add(skill);
+            var hit = obj.AddComponent<ActionDamage>();
+            hit.Type = area ? EDamageType.Magical : EDamageType.Physical;
+            hit.DamageMultiplicator = 1;
+            hit.HitTimings = new List<float> { 0, .2f };
+            return hit;
+        }
+        try
+        {
+            party.Insert(0, target);
+            actions.SetValue(skills, learned, null);
+            wearer.CurrentStats = new MonsterStats { health = 1000, attack = 200, magic = 200,
+                attackMulti = 1, magicMulti = 1, damageMultiplicator = 1, DefenseBypass = 1, DamageReductionBypass = 1 };
+            Check(SkillForecast.Create(old, next) == null, "Empty skill picker");
+            var wardObject = new GameObject("Shield forecast");
+            wardObject.transform.SetParent(host.transform);
+            var ward = wardObject.AddComponent<BaseAction>();
+            ward.Name = "Ice Shield";
+            ward.TargetType = ETargetType.AllAllies;
+            var barrier = wardObject.AddComponent<ActionShield>();
+            barrier.ShieldCaster = false;
+            barrier.ScaleTargetHealth = 0;
+            barrier.ShieldTimings = new List<float> { 0, .3f };
+            barrier.ShieldAmount = 10.4f;
+            barrier.ScaleDefense = .3f;
+            barrier.ScaleAttack = .1f;
+            barrier.ScaleMagic = .5f;
+            barrier.ScaleMana = .2f;
+            var initial = wearer.CurrentStats;
+            var shieldBonus = next.ShieldBonus;
+            try
+            {
+                var caster = initial;
+                caster.defense = 100;
+                caster.mana = 300;
+                caster.shieldMultiplicator = 1f;
+                wearer.CurrentStats = caster;
+                var native = AccessTools.Method(typeof(ActionShield), "CalculateBaseShieldValue", new[] { typeof(Monster) });
+                var amount = (float)native.Invoke(barrier, new object[] { wearer });
+                var improved = caster;
+                improved.shieldMultiplicator = 1.25f;
+                var expected = $"(2x): {2 * Mathf.RoundToInt(amount)} -> {2 * Mathf.RoundToInt(amount * 1.25f)}";
+                learned.Add(ward);
+                Check(SkillForecast.ShieldRows(learned, caster, improved).Single().EndsWith(expected), "Shield timing or scaling");
+                Check(!SkillForecast.ShieldRows(learned, caster, caster).Any(), "Unchanged shield preview");
+                next.ShieldBonus = .5f;
+                Check(GearComparison.Projection(wearer, 0, next).Any(line => line.Contains("(2x):")),
+                    "Shield change missing from comparison");
+                barrier.ScaleTargetHealth = .1f;
+                Check(!SkillForecast.ShieldRows(learned, caster, improved).Any() && barrier.CurrentShield == 0 &&
+                    ward.Caster == null, "Target-dependent shield or mutated preview");
+            }
+            finally
+            {
+                learned.Clear();
+                next.ShieldBonus = shieldBonus;
+                wearer.CurrentStats = initial;
+            }
+            var healObject = new GameObject("Healing forecast");
+            healObject.transform.SetParent(host.transform);
+            var recovery = healObject.AddComponent<BaseAction>();
+            recovery.Name = "Healing Wave";
+            recovery.TargetType = ETargetType.AllAllies;
+            var heal = healObject.AddComponent<ActionHeal>();
+            AccessTools.Field(typeof(ActionModifier), "action").SetValue(heal, recovery);
+            heal.HealAmount = 10.4f;
+            heal.ScaleMagic = .5f;
+            heal.ScaleHealth = .05f;
+            heal.ScaleAttack = .1f;
+            heal.ScaleMana = .2f;
+            heal.HealTimings = new List<float> { 0, .1f, .2f };
+            var healBonus = next.HealBonus;
+            try
+            {
+                var caster = initial;
+                caster.healMultiplicator = 1f;
+                caster.mana = 300;
+                wearer.CurrentStats = caster;
+                var from = 3 * Mathf.RoundToInt(heal.CalculateBaseHealValue(wearer));
+                var improved = caster;
+                improved.health += 300;
+                improved.mana += 120;
+                improved.magic += 50;
+                improved.attack -= 30;
+                improved.healMultiplicator = 1.25f;
+                wearer.CurrentStats = improved;
+                var to = 3 * Mathf.RoundToInt(heal.CalculateBaseHealValue(wearer) * improved.healMultiplicator);
+                wearer.CurrentStats = caster;
+                learned.Add(recovery);
+                learned.Add(recovery);
+                string[] Estimates() => SkillForecast.HealingRows(learned, caster, improved).ToArray();
+                Check(Estimates().Single().EndsWith($"(3x): {from} -> {to}"), "Healing formula or pulse rounding");
+                Check(!SkillForecast.HealingRows(learned, caster, caster).Any(), "Unchanged healing row");
+                next.HealBonus = .5f;
+                Check(GearComparison.Projection(wearer, 0, next).Any(line => line.Contains("(3x):")),
+                    "Healing change missing from comparison");
+                heal.ScaleDamage = .5f;
+                Check(Estimates().Length == 0, "Damage-dependent heal");
+                heal.ScaleDamage = 0f;
+                heal.ConditionType = ActionHeal.EConditionType.EnemyHasDebuff;
+                Check(Estimates().Length == 0, "Conditional healing");
+                heal.ConditionType = ActionHeal.EConditionType.None;
+                recovery.IsPotion = true;
+                Check(Estimates().Length == 0 && recovery.Caster == null && heal.CurrentHeal == 0,
+                    "Potion or mutated healing preview");
+            }
+            finally
+            {
+                next.HealBonus = healBonus;
+                wearer.CurrentStats = initial;
+                learned.Clear();
+            }
+            var strike = Attack("Slash", false);
+            var wave = Attack("Firestorm", true);
+            Attack("Gravity", false).GravityMultiplier = .2f;
+            strike.DefenseBypass = 1f;
+            var forecast = SkillForecast.Create(old, next) ?? throw new Exception("Missing forecast");
+            var rows = forecast.Rows(target).ToArray();
+            var physical = 2 * (200 + next.Attack - old.Attack);
+            var magical = 2 * Mathf.RoundToInt((200 + next.Magic - old.Magic) * .4f);
+            Check(rows.Length == 2 && rows[0].EndsWith($"(2x): 400 -> {physical}") &&
+                rows[1].EndsWith($"(2x): 160 -> {magical}"), "Forecast: " + string.Join("; ", rows));
+            var original = wearer.CurrentStats;
+            var defender = target.CurrentStats;
+            var savedCrit = (next.CritChance, next.CritDamage, next.NonCritDamage);
+            try
+            {
+                var attacker = original;
+                attacker.critChance = .30f;
+                attacker.critDamage = .50f;
+                attacker.critChanceMulti = attacker.critDamageMulti = 1f;
+                wearer.CurrentStats = attacker;
+                var resistant = defender;
+                resistant.GettingCriticalHitModifier = -.10f;
+                target.CurrentStats = resistant;
+                strike.CritDamageBonus = .25f;
+                next.CritChance = .20f;
+                next.CritDamage = .25f;
+                next.NonCritDamage = .20f;
+                var average = forecast.Rows(target, true).ToArray();
+                var totals = GearComparison.Projection(wearer, 0, next).ToArray();
+                Check(totals.Contains($"~ {GearRegistry.GetAffixName(GearAffix.CritChance)}: 30% -> 50%") &&
+                    totals.Contains($"~ {GearRegistry.GetAffixName(GearAffix.CritDamage)}: 50% -> 75%"),
+                    "Wearer crit totals should exclude target resistance: " + string.Join("; ", totals));
+                Check(average[0].EndsWith("20% -> 40%") && average[1].EndsWith("460 -> 684"),
+                    "Weighted forecast: " + string.Join("; ", average));
+                Check(forecast.Rows(target).First().EndsWith("400 -> 540"), "Crit leaked into normal hits");
+                next.CritChance = .09f;
+                next.CritDamage = .17f;
+                next.CalculateMonsterStats(wearer, .5f);
+                Near(SkillForecast.CritContribution(skills, next, 1, EStat.CritChance),
+                    wearer.CurrentStats.critChance - attacker.critChance, "Offhand crit chance");
+                Near(SkillForecast.CritContribution(skills, next, 1, EStat.CritDamage),
+                    wearer.CurrentStats.critDamage - attacker.critDamage, "Offhand crit damage");
+                var savedAttack = next.Attack;
+                try
+                {
+                    foreach (var slot in new[] { 0, 1 })
+                    foreach (var amount in new[] { -43, -41, 0, 41, 43 })
+                    {
+                        next.Attack = amount;
+                        next.CritChance = amount / 100f;
+                        wearer.CurrentStats = attacker;
+                        next.CalculateMonsterStats(wearer, slot == 1 ? .5f : 1f);
+                        Check(GearComparison.StatDelta(skills, slot, old, next, EStat.Attack, 0, amount) ==
+                            wearer.CurrentStats.attack - attacker.attack, $"Attack contribution {slot}/{amount}");
+                        Near(SkillForecast.CritContribution(skills, next, slot, EStat.CritChance),
+                            wearer.CurrentStats.critChance - attacker.critChance, $"Critical contribution {slot}/{amount}");
+                    }
+                }
+                finally { next.Attack = savedAttack; }
+            }
+            finally
+            {
+                wearer.CurrentStats = original;
+                target.CurrentStats = defender;
+                (next.CritChance, next.CritDamage, next.NonCritDamage) = savedCrit;
+                strike.CritDamageBonus = 0;
+            }
+            strike.DefenseBypassBurnCondition = true;
+            Check(forecast.Rows(target).First().Contains("(2x): 200 ->"), "Burn bypass active without burn");
+            var list = IngameMenuController.Instance.Inventory.MenuList;
+            GearComparison.Show(list, old, next);
+            GearSelfTest.Select(Math.Min(5, GearComparison.Rows(old, next).Count));
+            GearSelfTest.Select(0);
+            var popup = MultiChoicePopup.Instance;
+            Check(popup.IsOpen && popup.MenuList.Lists.SelectMany(g => g).Any(r => r.Text.text == rows[1]),
+                "Missing skill result");
+            GearSelfTest.Select(rows.Length);
+            Check(popup.IsOpen && popup.MenuList.Lists.SelectMany(g => g).Any(r =>
+                r.Text.text == forecast.Rows(target, true).First()), "Missing average damage view");
+            GearSelfTest.Select(rows.Length + 1);
+            Check(popup.IsOpen && popup.MenuList.Lists.SelectMany(g => g).Any(r =>
+                r.Text.text == SkillForecast.AverageTitle), "Missing return to base damage");
+            GearSelfTest.Select(popup.MenuList.DisplayableItemCount - 1);
+            Check(!list.IsLocked && slots.SequenceEqual(wearer.Equipment.Equipment) &&
+                strike.DamagePreview == 0 && wave.DamagePreview == 0 && GearSeed.Serialize() == cursor &&
+                target.CurrentStats.health == 1000 && wearer.CurrentStats.attack == 200, "Forecast changed state");
+
+            var calculate = AccessTools.Method(typeof(ActionDamage), "CalculateDamage",
+                new[] { typeof(float), typeof(Monster) });
+            var baseline = wearer.CurrentStats;
+            baseline.attack -= old.Attack;
+            baseline.magic -= old.Magic;
+            strike.DefenseBypassBurnCondition = false;
+            int NativeTotal(ActionDamage hit, Equipment piece)
+            {
+                var previous = wearer.CurrentStats;
+                try
+                {
+                    wearer.CurrentStats = baseline;
+                    piece.CalculateMonsterStats(wearer, 1f);
+                    var raw = hit.DamageMultiplicator * hit.GetAttackStatValue() * wearer.CurrentStats.damageMultiplicator;
+                    var amount = (float)calculate.Invoke(hit, new object[] { raw, target });
+                    return hit.HitTimings.Count * Mathf.RoundToInt(amount);
+                }
+                finally { wearer.CurrentStats = previous; }
+            }
+            foreach (var armor in new[] { 0, 50, 140, 400 })
+            foreach (var bypass in new[] { 0f, .5f, 1f })
+            foreach (var multiplier in new[] { .45f, 1f, 1.75f })
+            {
+                var defense = target.CurrentStats;
+                defense.defense = armor;
+                defense.damageReduction = .95f;
+                target.CurrentStats = defense;
+                strike.DefenseBypass = wave.DefenseBypass = bypass;
+                strike.DamageMultiplicator = wave.DamageMultiplicator = multiplier;
+                var projected = forecast.Rows(target).ToArray();
+                var index = 0;
+                foreach (var hit in new[] { strike, wave })
+                {
+                    var expected = $": {NativeTotal(hit, old)} -> {NativeTotal(hit, next)}";
+                    var actual = projected[index++];
+                    Check(actual.EndsWith(expected), $"Native forecast {armor}/{bypass}/{multiplier}: {actual}, expected {expected}");
+                }
+            }
+            var oldBonus = old.DamageBonus;
+            var nextBonus = next.DamageBonus;
+            try
+            {
+                foreach (var (before, after) in new[] { (0f, .25f), (.25f, 0f), (.1f, .3f) })
+                {
+                    old.DamageBonus = before;
+                    next.DamageBonus = after;
+                    baseline.damageMultiplicator = 1.2f;
+                    wearer.CurrentStats = baseline;
+                    old.CalculateMonsterStats(wearer, 1f);
+                    var expected = $": {NativeTotal(strike, old)} -> {NativeTotal(strike, next)}";
+                    var actual = forecast.Rows(target).First();
+                    Check(actual.EndsWith(expected), $"Echo swap: {actual}, expected {expected}");
+                    wearer.CurrentStats = baseline;
+                    old.CalculateMonsterStats(wearer, .5f);
+                    var projected = GearBalance.SwapDamage(wearer.CurrentStats.damageMultiplicator, 1, before, after);
+                    wearer.CurrentStats = baseline;
+                    next.CalculateMonsterStats(wearer, .5f);
+                    Near(projected, wearer.CurrentStats.damageMultiplicator, "Offhand Echo swap");
+                }
+            }
+            finally
+            {
+                old.DamageBonus = oldBonus;
+                next.DamageBonus = nextBonus;
+            }
+            Plugin.ModLog.LogInfo("[GearSelfTest] Native skill and Echo swap forecasts passed.");
+        }
+        finally
+        {
+            actions.SetValue(skills, saved, null);
+            wearer.CurrentStats = stats;
+            party.Remove(target);
+            Object.Destroy(host);
         }
     }
 
@@ -1574,13 +2370,123 @@ internal static class GearChecks
             var skills = host.AddComponent<SkillManager>();
             AccessTools.Property(typeof(SkillManager), "Passives").SetValue(skills, new List<PassiveSkill>(), null);
             AccessTools.Property(typeof(Monster), "SkillManager").SetValue(monster, skills, null);
-            monster.CurrentStats = new MonsterStats { health = 2100, healthMulti = 1.05f, manaMulti = 1f };
+            monster.CurrentStats = new MonsterStats { health = 2100, healthMulti = 1.05f, manaMulti = 1f,
+                damageReduction = 1f - magic.DamageReduction };
             var changes = GearComparison.Rows(magic, replacement);
+            Check(changes.Count(row => row.StartsWith("~ EHP ")) == 2 &&
+                GearComparison.EffectiveHealth(1000, .5f, 0) == 2000 &&
+                GearComparison.EffectiveHealth(1000, .475f, 0) == 2000 &&
+                GearComparison.EffectiveHealth(1600, .8f, 110) == 2500 &&
+                GearComparison.EffectiveHealth(1000, 1f - GearBalance.MaximumTotalDamageReduction, 110) ==
+                    Mathf.RoundToInt(1000f / (1f - GearBalance.MaximumTotalDamageReduction)), "Typed EHP or cap");
             Check(changes.Contains($"~ {GearRegistry.GetAffixName(GearAffix.Health)}: 2100 -> {2000 + replacement.Health - magic.Health}") &&
                 monster.CurrentStats.health == 2100 && manager.Equipment.SequenceEqual(equippedBefore), "Projected set loss changed the wearer");
             var delta = Mathf.RoundToInt(replacement.Mana * .5f) - Mathf.RoundToInt(epic.Mana * .5f);
             Check(GearComparison.Projection(monster, 1, replacement).Contains($"~ {GearRegistry.GetAffixName(GearAffix.Mana)}: 0 -> {delta}"),
                 "Secondary slot projection");
+            var oldDamage = epic.DamageBonus;
+            var nextDamage = replacement.DamageBonus;
+            var beforeRegen = monster.CurrentStats;
+            var oldSets = (blade.Set, ring.Set);
+            try
+            {
+                var regenWeapon = Create(weapon, 42, GearAffix.Magic, GearAffix.ManaRegeneration);
+                var plainWeapon = Create(weapon, 42, GearAffix.Magic);
+                if (!GearRegistry.TryGetRecord(regenWeapon, out var regenRecord))
+                    throw new Exception("Missing mana regeneration test weapon");
+                var label = GearRegistry.GetAffixName(GearAffix.ManaRegeneration);
+                var supportWeapon = Create(weapon, 42, GearAffix.Magic, GearAffix.HealingEffect,
+                    GearAffix.ShieldEffect, GearAffix.ShieldReceived, GearAffix.HealingReceived);
+                var critWeapon = Create(weapon, 42, GearAffix.Attack, GearAffix.CritChance, GearAffix.CritDamage);
+                if (!GearRegistry.TryGetRecord(critWeapon, out var critRecord)) throw new Exception("Missing crit weapon");
+                critRecord.Set = GearSet.EternalFlame;
+                manager.Equipment[1] = plainWeapon;
+                var critBase = beforeRegen;
+                critBase.critChance = .15f;
+                critBase.critDamage = .6f;
+                critBase.critChanceMulti = critBase.critDamageMulti = 1f;
+                foreach (var count in new[] { 0, 1, 2 })
+                {
+                    blade.Set = count >= 1 ? GearSet.EternalFlame : GearSet.None;
+                    ring.Set = count >= 2 ? GearSet.EternalFlame : GearSet.None;
+                    var equipped = critBase;
+                    GearSets.Apply(manager, ref equipped);
+                    monster.CurrentStats = equipped;
+                    var projectedCrit = SkillForecast.ProjectCrit(monster, 1, critWeapon);
+                    manager.Equipment[1] = critWeapon;
+                    monster.CurrentStats = critBase;
+                    critWeapon.CalculateMonsterStats(monster, .5f);
+                    var result = monster.CurrentStats;
+                    GearSets.Apply(manager, ref result);
+                    Near(projectedCrit.chance, result.critChance, "Projected offhand Flame crit chance");
+                    Near(projectedCrit.damage, result.critDamage, "Projected offhand Flame crit damage");
+                    manager.Equipment[1] = plainWeapon;
+                }
+                if (!GearRegistry.TryGetRecord(supportWeapon, out var supportRecord))
+                    throw new Exception("Missing support test weapon");
+                supportRecord.LegendaryEffect = LegendaryEffect.SecondWind;
+                manager.Equipment[1] = plainWeapon;
+                var supportStats = beforeRegen;
+                supportStats.healMultiplicator = supportStats.shieldMultiplicator = 1;
+                supportStats.receiveHealMultiplicator = supportStats.receiveShieldMultiplicator = 1;
+                monster.CurrentStats = supportStats;
+                foreach (var supportSet in new[] { GearSet.Dawnkeeper, GearSet.FrozenGuardian })
+                {
+                    blade.Set = ring.Set = supportRecord.Set = supportSet;
+                    if (supportSet == GearSet.Dawnkeeper) ring.Set = GearSet.None;
+                    var comparison = GearComparison.Projection(monster, 1, supportWeapon).ToArray();
+                    void Expect(GearAffix stat, float value) =>
+                        Check(comparison.Contains($"~ {GearRegistry.GetAffixName(stat)}: 100% -> {GearRegistry.FormatValue(stat, value)}"),
+                            $"Support projection {supportSet} {stat}: " + string.Join("; ", comparison));
+                    Expect(GearAffix.HealingEffect, 1.12f * 1.2f * (supportSet == GearSet.Dawnkeeper ? 1.08f : 1f));
+                    Expect(GearAffix.ShieldEffect, 1.15f * 1.2f * (supportSet == GearSet.FrozenGuardian ? 1.12f : 1f));
+                    Expect(GearAffix.HealingReceived, 1.10f);
+                    Expect(GearAffix.ShieldReceived, 1.10f);
+                }
+                foreach (var set in new[] { GearSet.None, GearSet.Dawnkeeper, GearSet.BlightedKing })
+                {
+                    blade.Set = ring.Set = regenRecord.Set = set;
+                    manager.Equipment[1] = plainWeapon;
+                    var baseline = beforeRegen;
+                    baseline.manaRegeneration = 100;
+                    baseline.manaRegenerationMulti = 1f;
+                    monster.CurrentStats = baseline;
+                    var preview = GearComparison.Projection(monster, 1, regenWeapon).ToArray();
+                    Check(manager.Equipment[1] == plainWeapon && monster.CurrentStats.manaRegeneration == 100,
+                        "Mana regeneration preview mutated wearer");
+                    manager.Equipment[1] = regenWeapon;
+                    regenWeapon.CalculateMonsterStats(monster, .5f);
+                    var applied = monster.CurrentStats;
+                    GearSets.Apply(manager, ref applied);
+                    applied.manaRegeneration = Mathf.RoundToInt(applied.manaRegeneration * applied.manaRegenerationMulti);
+                    monster.CurrentStats = applied;
+                    Check(preview.Contains($"~ {label}: 100 -> {applied.manaRegeneration}"), "Regen gain " + set);
+                    Check(GearComparison.Projection(monster, 1, plainWeapon).Contains($"~ {label}: {applied.manaRegeneration} -> 100"),
+                        "Regen loss " + set);
+                }
+            }
+            finally
+            {
+                (blade.Set, ring.Set) = oldSets;
+                manager.Equipment[1] = epic;
+                monster.CurrentStats = beforeRegen;
+            }
+            try
+            {
+                epic.DamageBonus = .04f;
+                replacement.DamageBonus = .10f;
+                var name = GearRegistry.GetAffixName(GearAffix.GeneralDamage);
+                var rows = GearComparison.Rows(epic, replacement);
+                Check(rows.Contains($"+ {name}: 4% -> 10%") &&
+                    rows.Contains($"~ {name} (50%): 2% -> 5%") &&
+                    !GearComparison.Projection(monster, 2, replacement).Any(s => s.Contains("(50%)")),
+                    "Full and offhand damage comparison");
+            }
+            finally
+            {
+                epic.DamageBonus = oldDamage;
+                replacement.DamageBonus = nextDamage;
+            }
             Check(changes[1] == $"+ {InventoryText.Current.CanEquip}: Guide Tester" &&
                 changes[2] == $"- {words.Lose}: {health}" && changes[3] == $"+ {words.Gain}: {crit}",
                 "Equipped comparison lost set transitions: " + string.Join("; ", changes));
@@ -1590,6 +2496,7 @@ internal static class GearChecks
                 !denied.Any(s => s.Contains(words.Gain + ":") || s.Contains(words.Lose + ":")), "Ineligible replacement advertised bonuses");
             Check(GearComparison.Rows(magic, epic)[1] == $"{InventoryText.Current.Equipped}: Guide Tester" &&
                 manager.Equipment.SequenceEqual(equippedBefore), "Comparison duplicated already worn gear");
+            CheckForecast(monster, rare, common);
             var mixed = new GearGuide(IngameMenuController.Instance.Inventory.MenuList).SetProgress().ToArray();
             Check(mixed.Length == 2 && mixed[0].Label.EndsWith($"{frost} 2/4") &&
                 mixed[0].Body.Contains($"{words.Active} (2): {health}") &&
@@ -1744,7 +2651,7 @@ internal static class GearChecks
                 !GearForge.Target(target, 1, GearAffix.Mana) && GearForge.Serialize() == funds &&
                 GearRegistry.SerializeRecord(focused) == beforeTarget, "Rejected target changed state");
             var cursor = GearSeed.Serialize();
-            Check(GearForge.Target(target, 0, GearAffix.HybridOffense) && target.Attack == 84 && target.Magic == 84 &&
+            Check(GearForge.Target(target, 0, GearAffix.HybridOffense) && target.Attack == 210 && target.Magic == 210 &&
                 focused.RollBasisPoints[1] == 11490 && focused.RollBasisPoints[0] == 10000 &&
                 focused.RerollCount == 1 && focused.Locked && focused.Favourite &&
                 focused.LegendaryEffect == LegendaryEffect.PhoenixOath && focused.Set == GearSet.BlightedKing &&
@@ -1753,11 +2660,83 @@ internal static class GearChecks
             Check(!GearForge.Target(band, 1, GearAffix.Attack) && !GearForge.Target(band, 0, GearAffix.Lifesteal) &&
                 GearForge.Target(band, 1, GearAffix.DamageReduction) && GearForge.Serialize() == "0|0|0|",
                 "Accessory target restrictions");
+            var progress = ProgressManager.Instance;
+            var bools = AccessTools.Field(typeof(ProgressManager), "Bools");
+            var originals = bools.GetValue(progress);
+            try
+            {
+                bools.SetValue(progress, new List<string> { "AbandonedTowerFinalEvent" });
+                var family = GearForge.Families(target).First();
+                Check(!GearForge.Reforge(target, family), "Unfunded reforge");
+                GearForge.Restore(new[] { "RGM10", "1", "1600000000", "20", "2", "1", "" });
+                var donors = RelicEchoCatalog.GetRelics();
+                var storedEcho = donors.First(e => e.Type == Equipment.EquipmentType.Weapon);
+                var funded = GearForge.Serialize();
+                foreach (var invalid in new[] { -1, weapon.ID, donors.First(e => e.Type != Equipment.EquipmentType.Weapon).ID })
+                {
+                    focused.RelicEchoEquipmentId = invalid;
+                    var invalidRecord = GearRegistry.SerializeRecord(focused);
+                    Check(!GearForge.Reforge(target, family) && GearForge.Serialize() == funded &&
+                        GearRegistry.SerializeRecord(focused) == invalidRecord, "Invalid stored Echo consumed reforge materials");
+                }
+                focused.RelicEchoEquipmentId = storedEcho.ID;
+                Check(GearForge.Reforge(target, family) && focused.SourceEquipmentId == family.ID &&
+                    focused.RelicEchoEquipmentId == storedEcho.ID && !RelicEchoCatalog.TryGet(target, out _) &&
+                    focused.LegendaryEffect == LegendaryEffect.PhoenixOath && focused.Set == GearSet.BlightedKing &&
+                    focused.Locked && focused.Favourite && GearForge.Serialize() == "0|0|0|", "Legendary reforge");
+                var modes = GameModeManager.Instance;
+                try
+                {
+                    modes.RelicMode = true;
+                    Check(GearRegistry.RefreshEquipment(target, focused) &&
+                        RelicEchoCatalog.TryGet(target, out var restoredEcho) && restoredEcho == storedEcho &&
+                        GearForge.Families(target).Length > 0, "Dormant Echo lost after reforge");
+                }
+                finally
+                {
+                    modes.RelicMode = false;
+                    focused.RelicEchoEquipmentId = 0;
+                    GearRegistry.RefreshEquipment(target, focused);
+                }
+                var donor1 = Add(accessory, 22, GearAffix.Health, GearAffix.Mana, GearAffix.HealingEffect);
+                var donor2 = Add(weapon, 15, GearAffix.Attack, GearAffix.Mana, GearAffix.CritChance);
+                const GearAffix hpStat = GearAffix.Health, mana = GearAffix.Mana, heal = GearAffix.HealingEffect;
+                bool Gem(GearAffix? stat) => GearForge.Augment(target, stat, true, GearForge.AugmentCost(stat, true));
+                bool Enchant(GearAffix stat) => GearForge.Augment(target, stat, false, GearForge.AugmentCost(stat, false));
+                Check(!Gem(hpStat) && !Enchant(heal), "Free augment");
+                GearForge.Restore(new[] { "RGM10", "1", "1600000000", "50", "6", "0", "" });
+                bools.SetValue(progress, new List<string>());
+                Check(!Gem(hpStat) && !GearForge.Disenchant(donor1, heal), "Early augment");
+                bools.SetValue(progress, new List<string> { "AbandonedTowerFinalEvent" });
+                GearInventory.Pinned = donor1;
+                Check(!GearForge.Disenchant(donor1, heal) && !GearForge.Disenchant(donor2, GearAffix.Attack),
+                    "Pinned or offensive donor");
+                GearInventory.Pinned = null;
+                var beforeHealth = target.Health;
+                var beforeMana = target.Mana;
+                var beforeHealing = target.HealBonus;
+                Check(Gem(hpStat) && target.Health > beforeHealth && !Gem(hpStat) && GearInventory.IsLocked(target),
+                    "Socket grant");
+                Check(Gem(null) && target.Health == beforeHealth && !Gem(null) && GearForge.Count(hpStat, true) == 1 &&
+                    !GearForge.Augment(target, hpStat, true, new ForgeMaterials(15, 2)) && Gem(hpStat) &&
+                    GearForge.Count(hpStat, true) == 0, "Gem stock duplication or stale price");
+                Check(Gem(mana) && target.Health == beforeHealth && target.Mana > beforeMana &&
+                    GearForge.Count(hpStat, true) == 1 && GearForge.Serialize() == "20|2|0|", "Gem swap");
+                CheckInterruptedDisenchant(inventory, donor1, heal);
+                Check(GearForge.Disenchant(donor1, heal) && !GearForge.Disenchant(donor1, heal) &&
+                    inventory.GetItemQuantity(donor1, 0) == 0 && GearForge.Count(heal, false) == 1 &&
+                    Enchant(heal) && target.HealBonus > beforeHealing && !Enchant(heal), "Donor consumption");
+                Check(GearForge.Disenchant(donor2, mana) && Enchant(mana) &&
+                    target.HealBonus == beforeHealing && focused.Enchant == mana && GearForge.SerializeStock() == "-5:1" &&
+                    GearForge.BonusLabels(focused).All(target.GetTooltip(0).Contains), "Enchantment replacement");
+            }
+            finally { bools.SetValue(progress, originals); }
             var expectedTarget = GearRegistry.SerializeRecord(focused);
             inventory.Clear();
             Check(GearRegistry.SaveSlot(9, out var savedTarget) && GearRegistry.LoadSlot(9, savedTarget) &&
                 GearRegistry.TryGetRecord(GearRegistry.GetOrCreateEquipment(targetId), out var reloaded) &&
-                GearRegistry.SerializeRecord(reloaded) == expectedTarget && GearForge.Serialize() == "0|0|0|",
+                GearRegistry.SerializeRecord(reloaded) == expectedTarget && GearForge.Serialize() == "0|0|0|" &&
+                GearForge.SerializeStock() == "-5:1" && reloaded.Gem == GearAffix.Mana && reloaded.Enchant == GearAffix.Mana,
                 "Targeted modifier or payment lost on reload");
             RandomizedModeState.Active = true;
             Plugin.ModLog.LogInfo("[GearSelfTest] Salvage, temper, empower, extraction, imprint and forge persistence passed.");
@@ -1768,6 +2747,224 @@ internal static class GearChecks
             teams.Remove(team);
             Object.Destroy(host);
             GearForge.Reset();
+        }
+    }
+
+    private static Monster AddTestWearer(GameObject host)
+    {
+        var manager = host.AddComponent<EquipmentManager>();
+        host.SetActive(false);
+        var wearer = host.AddComponent<Monster>();
+        var skills = host.AddComponent<SkillManager>();
+        AccessTools.Field(typeof(EquipmentManager), "monster").SetValue(manager, wearer);
+        AccessTools.Property(typeof(Monster), "Equipment").SetValue(wearer, manager, null);
+        AccessTools.Property(typeof(Monster), "SkillManager").SetValue(wearer, skills, null);
+        AccessTools.Property(typeof(SkillManager), "Passives").SetValue(skills, new List<PassiveSkill>(), null);
+        wearer.CustomName = true;
+        wearer.Name = host.name;
+        PlayerController.Instance.Monsters.Active.Add(wearer);
+        return wearer;
+    }
+
+    private static void CheckLoadouts(InventoryManager inventory, Equipment weapon, Equipment accessory)
+    {
+        inventory.Clear();
+        var party = PlayerController.Instance.Monsters.Active;
+        var owner = new GameObject("Loadout fixture");
+        var other = new GameObject("Second wearer");
+        var a = AddTestWearer(owner);
+        var b = AddTestWearer(other);
+        var test = new Harmony("com.adyem.randomizedgear.loadoutfixture");
+        try
+        {
+            // These temporary hosts have no base stat tables.
+            test.Patch(AccessTools.Method(typeof(Monster), "CalculateCurrentStats"),
+                prefix: new HarmonyMethod(typeof(GearChecks), nameof(IgnoreTestAcquisition)));
+            var sword = Create(weapon, 20, GearAffix.Attack);
+            var staff = Create(weapon, 23, GearAffix.Magic);
+            var ring = Create(accessory, 22, GearAffix.Health);
+            var slots = a.Equipment.Equipment;
+            slots[0] = sword;
+            slots[2] = ring;
+            Check(GearLoadout.Capture(a, "Duel") && !GearLoadout.Capture(a, "duel"), "Loadout naming");
+            var build = GearLoadout.Saved.Single();
+            Check(!build.Preview(b).Ready && !build.Apply(b, build.Preview(b)), "Borrowed another monster's gear");
+            var menu = IngameMenuController.Instance.Inventory;
+            var popup = PopupController.Instance;
+            LoadoutMenu.Open(menu);
+            GearSelfTest.Select(party.IndexOf(b));
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(1);
+            GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 3);
+            Check(popup.IsOpen && popup.Description.text.Contains(a.GetName()) &&
+                popup.Description.text.Contains("3. Duel") && slots[2] == ring && b.Equipment.Equipment[2] == null,
+                "Blocked slot did not identify wearer and saved accessory slot");
+            popup.Close();
+            for (int n = 2; n <= GearLoadout.Limit; n++)
+                Check(GearLoadout.Capture(a, "Set " + n), "Shared loadout capture");
+            slots[0] = staff;
+            slots[2] = null!;
+            inventory.AddItem(sword, 1, 0);
+            if (!GearRegistry.TryGetRecord(sword, out var blade) || !GearRegistry.TryGetRecord(ring, out var band))
+                throw new Exception("Missing loadout records");
+            blade.Set = band.Set = GearSet.Dawnkeeper;
+            var actions = GearSelectionPatch.Actions(sword, blade, out _, out var store, out var usage);
+            Check(store < 0 && usage >= 0 && actions[usage] == "Loadouts" && !GearLoadout.Reserved(0),
+                "Reserved item actions");
+            LoadoutMenu.Usage(menu.MenuList, sword);
+            GearSelfTest.Select(2);
+            Check(popup.IsOpen && popup.Description.text == "1. Set 11\n1. Set 12" &&
+                inventory.GetItemQuantity(sword, 0) == 1, "Last shared loadouts page");
+            popup.Close();
+            GearLoadout.Saved.RemoveRange(1, GearLoadout.Limit - 1);
+            Check(!menu.MenuList.IsLocked && GearLoadout.Usage(sword).Single() == "1. Duel",
+                "Deleted builds still shown or inventory locked");
+            var missing = build.Preview(a);
+            Check(!missing.Ready && missing.Changes.Length == 0 && !GearStash.CanStore(sword) && GearInventory.IsLocked(sword) &&
+                !GearForge.Dismantle(new[] { sword }), "Missing or reserved loadout item");
+            inventory.AddItem(ring, 1, 0);
+            var plan = build.Preview(a);
+            Check(plan.Ready, "Loadout preview: " + string.Join(", ", plan.Rows));
+            Check(plan.VisibleSlots.SequenceEqual(new[] { 0, 2 }), "Loadout slot mapping across empty offhand");
+            LoadoutMenu.Open(menu);
+            GearSelfTest.Select(party.IndexOf(a));
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(1);
+            GearSelfTest.Select(0);
+            Check(popup.IsOpen && popup.Description.text.Contains("iLvl 22") &&
+                slots[0] == staff && slots[2] == null && inventory.GetItemQuantity(ring, 0) == 1,
+                "Inspecting loadout ring selected wrong slot or moved gear");
+            popup.Close();
+            if (MultiChoicePopup.Instance.IsOpen)
+                GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 1);
+            Check(!menu.MenuList.IsLocked, "Loadout inspection left inventory locked");
+            Check(plan.Changes.Length == 1 && plan.Changes[0].Body.Contains(GearSets.Text.Bonus(GearSet.Dawnkeeper, 2)),
+                "Missing whole-build set gain");
+            LoadoutMenu.Open(menu);
+            GearSelfTest.Select(party.IndexOf(a));
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(plan.Rows.Count);
+            GearSelfTest.Select(0);
+            Check(popup.IsOpen && popup.Description.text == plan.Changes[0].Body &&
+                slots[0] == staff && slots[2] == null, "Loadout set popup changed equipment or showed wrong bonus");
+            popup.Close();
+            LoadoutMenu.Open(menu);
+            GearSelfTest.Select(party.IndexOf(a));
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(plan.Rows.Count + 1);
+            Check(popup.IsOpen && popup.Description.text.Contains($"{GearRegistry.GetAffixName(GearAffix.Attack)}: 0 -> {sword.Attack}") &&
+                popup.Description.text.Contains($"{GearRegistry.GetAffixName(GearAffix.Magic)}: {staff.Magic} -> 0") &&
+                popup.Description.text.Contains($"{GearRegistry.GetAffixName(GearAffix.Health)}: 0 -> {ring.Health}") &&
+                slots[0] == staff && slots[2] == null && inventory.GetItemQuantity(sword, 0) == 1,
+                "Outfit preview mismatched gear totals or changed inventory");
+            popup.Close();
+            LoadoutMenu.Open(menu);
+            GearSelfTest.Select(party.IndexOf(a));
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(plan.Rows.Count + 2);
+            Check(MultiChoicePopup.Instance.MenuList.CurrentIndex == 0, "Unsafe loadout confirmation");
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(plan.Rows.Count + 3);
+            GearSelfTest.Select(2);
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 1);
+            Check(!menu.MenuList.IsLocked && GearLoadout.Saved.Contains(build) && slots[0] == staff,
+                "Cancelled loadout apply or deletion changed state");
+            band.Set = GearSet.None;
+            Check(!build.Apply(a, plan) && slots[0] == staff, "Stale loadout set bonus accepted");
+            band.Set = GearSet.Dawnkeeper;
+            var modes = GameModeManager.Instance;
+            var relics = modes.RelicMode;
+            try
+            {
+                blade.Rarity = band.Rarity = GearRarity.Legendary;
+                blade.LegendaryEffect = band.LegendaryEffect = LegendaryEffect.SecondWind;
+                var powered = build.Preview(a);
+                Check(powered.Ready && powered.Changes.Length == 2 &&
+                    powered.Changes[1].Body == GearRegistry.PowerTooltip(LegendaryEffect.SecondWind) &&
+                    !build.Apply(a, plan) && slots[0] == staff, "Duplicate power counted or stale loadout applied");
+                var pair = new[] { sword, ring };
+                blade.Set = band.Set = GearSet.EternalFlame;
+                var critRow = $"{GearRegistry.GetAffixName(GearAffix.CritChance)}: 0% -> 3%";
+                Check(LoadoutStats.Rows(a.SkillManager, powered.Before, powered.After).Contains(critRow),
+                    "Missing two-piece Eternal Flame in loadout comparison");
+                blade.Set = band.Set = GearSet.FrozenGuardian;
+                blade.LegendaryEffect = band.LegendaryEffect = LegendaryEffect.Unbroken;
+                Check(Math.Abs(LoadoutStats.Resource(powered.After, GearAffix.HealthPercent) - 1.155f) < .0001f,
+                    "Frozen Guardian or duplicate Unbroken projected incorrectly");
+                blade.Set = band.Set = GearSet.Dawnkeeper;
+                blade.LegendaryEffect = band.LegendaryEffect = LegendaryEffect.SecondWind;
+                var healing = (1f + sword.HealBonus) * (1f + ring.HealBonus) * 1.08f * 1.20f;
+                var shielding = (1f + sword.ShieldBonus) * (1f + ring.ShieldBonus) * 1.20f;
+                Check(Math.Abs(LoadoutStats.Support(powered.After, GearAffix.HealingEffect) - healing) < .0001f &&
+                    Math.Abs(LoadoutStats.Support(powered.After, GearAffix.ShieldEffect) - shielding) < .0001f,
+                    "Outfit preview stacked duplicate Second Wind or applied Dawnkeeper to shields");
+                var single = new[] { ring };
+                Check(GearLoadout.EffectChanges(pair, single).Count() == 1,
+                    "Losing one of two copies should lose only the set tier");
+                modes.RelicMode = true;
+                var donor = RelicEchoCatalog.GetRelics().First(e => e.Type != Equipment.EquipmentType.Weapon);
+                band.RelicEchoEquipmentId = donor.ID;
+                var loss = GearLoadout.EffectChanges(pair, Array.Empty<Equipment>()).ToArray();
+                Check(loss.Length == 3 && loss[1].Label.Contains(GearSets.Text.Lose) &&
+                    loss[2].Body.Contains(RelicEchoCatalog.GetDescription(donor)), "Missing power or Echo loss");
+                var spare = Create(accessory, 22, GearAffix.Health);
+                if (!GearRegistry.TryGetRecord(spare, out var copy)) throw new Exception("Missing Echo spare");
+                copy.RelicEchoEquipmentId = donor.ID;
+                var extra = GearLoadout.EffectChanges(single, new[] { ring, spare }).Single();
+                Check(extra.Label.Contains("(1x)") && extra.Label.Contains(GearSets.Text.Gain),
+                    "Second Echo should count as one extra copy");
+                modes.RelicMode = false;
+                Check(!GearLoadout.EffectChanges(single, new[] { ring, spare }).Any(), "Inactive Echo shown");
+                copy.RelicEchoEquipmentId = 0;
+            }
+            finally
+            {
+                modes.RelicMode = relics;
+                blade.Rarity = band.Rarity = GearRarity.Common;
+                blade.LegendaryEffect = band.LegendaryEffect = LegendaryEffect.None;
+                band.RelicEchoEquipmentId = 0;
+            }
+            sword.OnlyFamiliars = true;
+            Check(!build.Apply(a, plan) && slots[0] == staff && inventory.GetItemQuantity(sword, 0) == 1,
+                "Stale loadout restriction ignored");
+            sword.OnlyFamiliars = false;
+            blade.RollBasisPoints[0]++;
+            Check(!build.Apply(a, plan) && slots[0] == staff, "Loadout ignored modified roll");
+            blade.RollBasisPoints[0]--;
+            var oldWeapons = inventory.Weapons.ToArray();
+            var oldAccessories = inventory.Accessories.ToArray();
+            test.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptDonorRemoval)));
+            test.Patch(AccessTools.Method(typeof(InventoryManager), "AddItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptWithdrawal)));
+            foreach (var interrupted in new[] { ring, staff })
+            {
+                observedWithdrawal = observedDonorRemoval = false;
+                blockedRemoval = interrupted;
+                Check(!build.Apply(a, plan) && (interrupted == ring ? observedDonorRemoval : observedWithdrawal) &&
+                    slots.SequenceEqual(plan.Before) && inventory.Weapons.SequenceEqual(oldWeapons) &&
+                    inventory.Accessories.SequenceEqual(oldAccessories) && inventory.GetItemQuantity(sword, 0) == 1 &&
+                    inventory.GetItemQuantity(ring, 0) == 1 && inventory.GetItemQuantity(staff, 0) == 0 &&
+                    !RandomizedModeState.BypassInventoryRandomization, "Interrupted loadout swap");
+            }
+            blockedRemoval = null;
+            Check(build.Apply(a, plan) && slots[0] == sword && slots[2] == ring &&
+                inventory.GetItemQuantity(staff, 0) == 1 && inventory.GetItemQuantity(sword, 0) == 0 &&
+                inventory.GetItemQuantity(ring, 0) == 0 && !build.Apply(a, plan), "Loadout transfer");
+            Check(GearLoadout.Capture(a, "Duel", build) && !build.Preview(a).Ready, "Stale build after overwrite");
+            Check(GearLoadout.Saved.Remove(GearLoadout.Saved.Single()) && !GearInventory.IsLocked(sword), "Reservation leak");
+        }
+        finally
+        {
+            blockedRemoval = null;
+            test.UnpatchSelf();
+            party.Remove(a);
+            party.Remove(b);
+            GearLoadout.Saved.Clear();
+            inventory.Clear();
+            Object.Destroy(owner);
+            Object.Destroy(other);
         }
     }
 
@@ -1787,6 +2984,36 @@ internal static class GearChecks
         Check(TeamGear.TakeExact(manager, restricted, data) == null &&
             inventory.GetItemQuantity(restricted, 0) == 1, "Team removed incompatible exact gear");
         inventory.AddItem(wanted, 1, 0);
+        var exactRow = inventory.Weapons.Single(row => row.Item == wanted);
+        exactRow.Quantity = 2;
+        Check(TeamGear.TakeExact(manager, wanted, data) == null && exactRow.Quantity == 2,
+            "Team consumed stacked exact equipment");
+        exactRow.Quantity = 1;
+        exactRow.Variation = 1;
+        Check(TeamGear.TakeExact(manager, wanted, data) == null && exactRow.Variation == 1,
+            "Team consumed an unexpected variation");
+        exactRow.Variation = 0;
+        var transferProbe = new Harmony("com.adyem.randomizedgear.teamtransferfixture");
+        var before = inventory.Weapons.ToArray();
+        try
+        {
+            transferProbe.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptDonorRemoval)));
+            foreach (var piece in new[] { wanted, spare })
+            {
+                observedDonorRemoval = false;
+                blockedRemoval = piece;
+                var result = piece == wanted ? TeamGear.TakeExact(manager, wanted, data)
+                    : TeamGear.TakeReplacement(target, wanted, inventory);
+                Check(result == null && observedDonorRemoval && inventory.Weapons.SequenceEqual(before) &&
+                    inventory.GetItemQuantity(piece, 0) == 1, "Interrupted team transfer changed inventory");
+            }
+        }
+        finally
+        {
+            blockedRemoval = null;
+            transferProbe.UnpatchSelf();
+        }
         Check(TeamGear.TakeExact(manager, wanted, data) == wanted &&
             inventory.GetItemQuantity(wanted, 0) == 0, "Team missed eligible exact gear");
         Check(TeamGear.TakeReplacement(target, wanted, inventory, new HashSet<int> { spare.ID }) == null,
@@ -1815,7 +3042,269 @@ internal static class GearChecks
         inventory.AddItem(matched, 1, 0);
         Check(TeamGear.TakeReplacement(target, ring, inventory) == matched, "Accessory fallback");
         CheckTeamSynergy(inventory, target, accessory);
+        CheckTeamRoles(inventory, weapon, accessory);
         Plugin.ModLog.LogInfo("[GearSelfTest] Missing team gear and protected spares passed.");
+    }
+
+    private static void CheckTeamRoles(InventoryManager inventory, Equipment weapon, Equipment accessory)
+    {
+        var host = new GameObject("TeamRoleTest");
+        var equipment = host.AddComponent<EquipmentManager>();
+        host.SetActive(false);
+        var teams = PlayerController.Instance.MonsterTeams.MonsterTeams;
+        var other = new MonsterTeam();
+        var member = new MonsterTeamData();
+        other.Monsters.Add(member);
+        teams.Add(other);
+        var previous = GearInventory.Pinned;
+        try
+        {
+            var wearer = host.AddComponent<Monster>();
+            var skills = host.AddComponent<SkillManager>();
+            var actions = new List<BaseAction>();
+            var passives = new List<PassiveSkill>();
+            AccessTools.Property(typeof(Monster), "Equipment").SetValue(wearer, equipment, null);
+            AccessTools.Property(typeof(Monster), "SkillManager").SetValue(wearer, skills, null);
+            AccessTools.Property(typeof(SkillManager), "Actions").SetValue(skills, actions, null);
+            AccessTools.Property(typeof(SkillManager), "Passives").SetValue(skills, passives, null);
+            var wanted = Create(accessory, 42, GearAffix.Health);
+            AccessTools.Field(typeof(EquipmentManager), "monster").SetValue(equipment, wearer);
+            var upgrade = Create(weapon, 42, GearAffix.Attack);
+            Check(DropNotices.BetterSlot(wearer, upgrade) == 0, "Empty weapon slot");
+            var lower = Create(weapon, 10, GearAffix.Attack);
+            var higher = Create(weapon, 10, GearAffix.Attack);
+            lower.Attack = 40;
+            higher.Attack = 41;
+            Check(DropNotices.Change(skills, 0, lower, higher, GearAffix.Attack) == 1 &&
+                DropNotices.Change(skills, 1, lower, higher, GearAffix.Attack) == 0 &&
+                DropNotices.Change(skills, 1, higher, lower, GearAffix.Attack) == -1,
+                "Offhand rounding hid a raw loss or advertised zero gain");
+            equipment.Equipment[0] = Create(weapon, 1, GearAffix.Attack);
+            Check(DropNotices.BetterSlot(wearer, upgrade) == 0, "Missed weapon upgrade");
+            if (!GearRegistry.TryGetRecord(equipment.Equipment[0], out var baseline)) throw new Exception("No baseline");
+            baseline.Set = GearSet.FrozenGuardian;
+            Check(DropNotices.BetterSlot(wearer, upgrade) < 0, "Suggested breaking a set");
+            baseline.Set = GearSet.None;
+            upgrade.OnlyFamiliars = true;
+            Check(DropNotices.BetterSlot(wearer, upgrade) < 0, "Ineligible wearer");
+            equipment.Equipment[0] = Create(weapon, 1, GearAffix.Magic);
+            upgrade.OnlyFamiliars = false;
+            Check(DropNotices.BetterSlot(wearer, upgrade) < 0, "Offense tradeoff shown as upgrade");
+            var boosted = Create(weapon, 42, GearAffix.Attack, GearAffix.GeneralDamage);
+            equipment.Equipment[0] = upgrade;
+            Check(DropNotices.BetterSlot(wearer, boosted) == 0, "Missed General Damage upgrade");
+            equipment.Equipment[0] = Create(weapon, 41, GearAffix.Attack, GearAffix.GeneralDamage);
+            Check(DropNotices.BetterSlot(wearer, upgrade) < 0, "Ignored loss of General Damage");
+            var noticePiece = Create(accessory, 42, GearAffix.Health, GearAffix.Mana);
+            if (!GearRegistry.TryGetRecord(noticePiece, out var companion) ||
+                !GearRegistry.TryGetRecord(boosted, out var incoming)) throw new Exception("Missing notice fixture");
+            companion.Set = incoming.Set = GearSet.FrozenGuardian;
+            equipment.Equipment[2] = noticePiece;
+            var equal = Create(weapon, 42, GearAffix.Attack, GearAffix.GeneralDamage);
+            equipment.Equipment[0] = equal;
+            var notice = DropNotices.Suggest(new[] { wearer }, boosted);
+            Check(notice.wearer == wearer && notice.slot == 0 && notice.tier == 2 &&
+                equipment.Equipment[0] == equal, "Set-only improvement or notice mutated equipment");
+            equipment.Equipment[0] = Create(weapon, 42, GearAffix.Magic, GearAffix.GeneralDamage);
+            Check(DropNotices.BetterSlot(wearer, boosted) < 0, "Set gain hid a stat loss");
+            equipment.Equipment[0] = equal;
+            equipment.Equipment[2] = null!;
+            Check(DropNotices.BetterSlot(wearer, boosted) < 0, "First set piece counted as a bonus");
+            companion.Set = incoming.Set = GearSet.None;
+            equipment.Equipment[0] = null!;
+            var strong = Create(accessory, 42, GearAffix.Health, GearAffix.Mana);
+            var healer = Create(accessory, 39, GearAffix.Health, GearAffix.HealingEffect);
+            Equipment? Choose() => TeamGear.TakeReplacement(wearer, wanted, inventory);
+            var offense = Create(accessory, 39, GearAffix.Health, GearAffix.GeneralDamage);
+            var damageSkill = new GameObject("TeamDamageSkill");
+            damageSkill.SetActive(false);
+            damageSkill.transform.SetParent(host.transform);
+            var attack = damageSkill.AddComponent<BaseAction>();
+            var hit = damageSkill.AddComponent<ActionDamage>();
+            actions.Add(attack);
+            inventory.AddItem(strong, 1, 0);
+            foreach (var type in new[] { EDamageType.Physical, EDamageType.Magical })
+            {
+                hit.Type = type;
+                inventory.AddItem(offense, 1, 0);
+                Check(Choose() == offense, "Missed General Damage for " + type);
+            }
+            actions.Remove(attack);
+            inventory.AddItem(offense, 1, 0);
+            Check(Choose() == strong, "General Damage preferred without an attack");
+            inventory.Clear();
+            inventory.AddItem(healer, 1, 0);
+            inventory.AddItem(strong, 1, 0);
+            Check(Choose() == strong, "No learned heal should favour higher level");
+            inventory.AddItem(strong, 1, 0);
+            actions.Add(host.AddComponent<BaseAction>());
+            host.AddComponent<ActionHeal>();
+            Check(Choose() == healer, "Missed healer role");
+            inventory.AddItem(offense, 1, 0);
+            Check(Choose() == strong, "Healer-only role preferred General Damage");
+            inventory.RemoveItem(offense, 1, 0);
+            inventory.AddItem(strong, 1, 0);
+            inventory.AddItem(healer, 1, 0);
+            member.Equipment.Add(healer);
+            GearInventory.Pinned = strong;
+            Check(Choose() == null && inventory.Accessories.Count == 2, "Claimed another team or pinned item");
+            GearInventory.Pinned = null;
+            Check(Choose() == strong && inventory.GetItemQuantity(healer, 0) == 1, "Stole a saved team's spare");
+            member.Equipment.Clear();
+            var setPiece = Create(weapon, 30, GearAffix.Attack);
+            var completion = Create(accessory, 24, GearAffix.Health, GearAffix.Mana);
+            if (!GearRegistry.TryGetRecord(setPiece, out var first) ||
+                !GearRegistry.TryGetRecord(completion, out var second)) throw new Exception("Missing set pieces");
+            first.Set = second.Set = GearSet.Dawnkeeper;
+            inventory.AddItem(completion, 1, 0);
+            equipment.Equipment[0] = setPiece;
+            var weakRing = Create(accessory, 1, GearAffix.Health);
+            equipment.Equipment[2] = weakRing;
+            var free = DropNotices.Suggest(new[] { wearer }, completion);
+            Check(free.slot == 3 && free.tier == 2 && equipment.Equipment[2] == weakRing,
+                "Set suggestion displaced an accessory despite an open slot");
+            equipment.Equipment[2] = null!;
+            Check(Choose() == completion && equipment.Equipment[0] == setPiece, "Missed Dawnkeeper healing threshold");
+            inventory.Clear();
+            var pair = new[] { Create(accessory, 42, GearAffix.Health), Create(accessory, 42, GearAffix.Health) }
+                .OrderBy(item => item.ID).ToArray();
+            if (!GearRegistry.TryGetRecord(pair[1], out var better)) throw new Exception("Missing spare");
+            better.RollBasisPoints[0] = 11500;
+            inventory.AddItem(pair[0], 1, 0);
+            inventory.AddItem(pair[1], 1, 0);
+            Check(Choose() == pair[1] && inventory.GetItemQuantity(pair[0], 0) == 1, "Roll quality lost to ID");
+            better.RollBasisPoints[0] = 10000;
+            inventory.AddItem(pair[1], 1, 0);
+            Check(Choose() == pair[0], "Equal spares need stable ID ordering");
+            inventory.Clear();
+            var powerGoal = Create(accessory, 42, GearAffix.Health);
+            var powerSpare = Create(accessory, 42, GearAffix.Mana);
+            foreach (var piece in new[] { setPiece, powerGoal, powerSpare })
+            {
+                if (!GearRegistry.TryGetRecord(piece, out var powered)) throw new Exception("Missing power fixture");
+                powered.Rarity = GearRarity.Legendary;
+                powered.LegendaryEffect = LegendaryEffect.SecondWind;
+            }
+            inventory.AddItem(powerSpare, 1, 0);
+            Check(TeamGear.TakeReplacement(wearer, powerGoal, inventory) == null &&
+                inventory.GetItemQuantity(powerSpare, 0) == 1, "Duplicate power qualified unrelated accessory");
+            equipment.Equipment[0] = null!;
+            Check(TeamGear.TakeReplacement(wearer, powerGoal, inventory) == powerSpare,
+                "Missing power did not qualify matching spare");
+            equipment.Equipment[0] = setPiece;
+            var resistance = host.AddComponent<PassiveDebuffResistance>();
+            passives.Add(resistance);
+            var debuffGoal = Create(accessory, 42, GearAffix.DebuffResistance);
+            var spare = Create(accessory, 20, GearAffix.DebuffResistance);
+            inventory.AddItem(spare, 1, 0);
+            resistance.ResistChance = 1f;
+            Check(TeamGear.TakeReplacement(wearer, debuffGoal, inventory) == null, "Redundant immunity match");
+            resistance.ResistChance = .15f;
+            Check(TeamGear.TakeReplacement(wearer, debuffGoal, inventory) == spare, "Partial resistance treated as immunity");
+            passives.Clear();
+            actions.Clear();
+            equipment.Equipment[0] = null!;
+            var support = new GameObject("Support scaling");
+            support.transform.SetParent(host.transform);
+            var spell = support.AddComponent<BaseAction>();
+            actions.Add(spell);
+            var heal = support.AddComponent<ActionHeal>();
+            var shield = support.AddComponent<ActionShield>();
+            var neutral = Create(accessory, 42, GearAffix.Health, GearAffix.CritChance);
+            void ExpectSpare(GearAffix stat, bool preferred)
+            {
+                var scaled = Create(accessory, 39, GearAffix.Health, stat);
+                inventory.AddItem(neutral, 1, 0);
+                inventory.AddItem(scaled, 1, 0);
+                Check(Choose() == (preferred ? scaled : neutral) &&
+                    inventory.GetItemQuantity(preferred ? neutral : scaled, 0) == 1, "Support scaling: " + stat);
+                inventory.Clear();
+            }
+            heal.ScaleHealth = .1f;
+            ExpectSpare(GearAffix.HealthPercent, true);
+            heal.ScaleHealth = 0f;
+            shield.ScaleTargetHealth = .1f;
+            shield.ScaleDefense = .4f;
+            ExpectSpare(GearAffix.HealthPercent, false);
+            ExpectSpare(GearAffix.PhysicalDefense, false);
+            ExpectSpare(GearAffix.MagicalDefense, false);
+            shield.ScaleMana = .2f;
+            ExpectSpare(GearAffix.Mana, true);
+            ExpectSpare(GearAffix.ManaPercent, true);
+            spell.IsPotion = true;
+            ExpectSpare(GearAffix.Mana, false);
+            spell.IsPotion = false;
+            shield.ScaleMana = 0f;
+            heal.ScaleMana = .2f;
+            ExpectSpare(GearAffix.Mana, true);
+            var unrelated = Create(accessory, 42, GearAffix.Mana);
+            inventory.AddItem(unrelated, 1, 0);
+            Check(Choose() == null && inventory.GetItemQuantity(unrelated, 0) == 1,
+                "Support scaling bypassed accessory eligibility");
+            inventory.Clear();
+            var physical = Create(weapon, 20, GearAffix.Attack);
+            var hybrid = Create(weapon, 38, GearAffix.HybridOffense);
+            var magical = Create(weapon, 42, GearAffix.Magic);
+            hit.Type = EDamageType.Physical;
+            actions.Add(attack);
+            heal.ScaleMana = 0f;
+            heal.ScaleMagic = .2f;
+            void ExpectWeapon(Equipment expected)
+            {
+                foreach (var piece in new[] { physical, hybrid, magical }) inventory.AddItem(piece, 1, 0);
+                Check(TeamGear.TakeReplacement(wearer, upgrade, inventory) == expected &&
+                    inventory.GetItemQuantity(magical, 0) == 1 && inventory.Weapons.Count == 2,
+                    "Hybrid selection ignored caster scaling, weapon profile or secondary hit");
+                inventory.Clear();
+            }
+            ExpectWeapon(hybrid);
+            spell.IsPotion = true;
+            ExpectWeapon(physical);
+            damageSkill.AddComponent<ActionDamage>().Type = EDamageType.Magical;
+            ExpectWeapon(hybrid);
+            var bases = GameController.Instance.WorldData.Referenceables.OfType<Equipment>()
+                .Where(e => e.GetType() == typeof(Equipment) && !e.IsRelic && e.ID > 0 &&
+                    e.UpgradesFrom == null && e.Type != Equipment.EquipmentType.Weapon).Take(3).ToArray();
+            var fourth = Create(weapon, 20, GearAffix.Attack, GearAffix.Health);
+            var plain = Create(weapon, 42, GearAffix.Attack, GearAffix.Health);
+            void Flame(Equipment piece)
+            {
+                if (!GearRegistry.TryGetRecord(piece, out var record)) throw new Exception("Missing set fixture");
+                record.Set = GearSet.EternalFlame;
+            }
+            Flame(fourth);
+            for (var i = 0; i < 3; i++)
+            {
+                var piece = Create(bases[i], 30, GearAffix.Health, GearAffix.Mana);
+                Flame(piece);
+                equipment.Equipment[i + 2] = piece;
+            }
+            var burn = damageSkill.AddComponent<ActionDebuff>();
+            burn.Debuffs = new List<BuffManager.DebuffType> { BuffManager.DebuffType.Burn };
+            void ExpectFourth(Equipment expected)
+            {
+                inventory.AddItem(plain, 1, 0);
+                inventory.AddItem(fourth, 1, 0);
+                Check(TeamGear.TakeReplacement(wearer, upgrade, inventory) == expected &&
+                    inventory.GetItemQuantity(expected == plain ? fourth : plain, 0) == 1,
+                    "Fourth piece preference ignored learned debuff or consumed the wrong weapon");
+                inventory.Clear();
+            }
+            burn.ApplyChance = 0f;
+            ExpectFourth(plain);
+            burn.ApplyChance = .5f;
+            ExpectFourth(fourth);
+            burn.Debuffs[0] = BuffManager.DebuffType.Chill;
+            ExpectFourth(plain);
+            Plugin.ModLog.LogInfo("[GearSelfTest] Team roles, resistance, set thresholds and cross-team reservations passed.");
+        }
+        finally
+        {
+            GearInventory.Pinned = previous;
+            teams.Remove(other);
+            inventory.Clear();
+            Object.Destroy(host);
+        }
     }
 
     private static void CheckTeamSynergy(InventoryManager inventory, Monster wearer, Equipment accessory)
@@ -1858,7 +3347,47 @@ internal static class GearChecks
         finally { modes.RelicMode = original; inventory.Clear(); }
     }
 
-    private static void CheckTransactions(InventoryManager inventory, Equipment weapon)
+    private static int interruptedCopy;
+    private static void InterruptVendorDelivery(BaseItem __0)
+    {
+        if (__0 is not Equipment gear || VendorCheckout.Current?.Pending(gear) != true) return;
+        interruptedCopy = gear.ID;
+        throw new InvalidOperationException("Simulated interruption after vendor delivery");
+    }
+
+    private static void CheckInterruptedPurchase(TradePopup popup, Equipment item, Equipment preview)
+    {
+        var player = PlayerController.Instance;
+        var bag = player.Inventory;
+        var coupon = Prefabs.Instance.ArenaCouponPrefab;
+        var coupons = bag.GetItemQuantity(coupon, 0);
+        var gold = player.Gold;
+        var trader = UIController.Instance.TradeMenu.CurrentTrader;
+        var stock = VendorStock.Serialize();
+        var weapons = bag.Weapons.ToArray();
+        var accessories = bag.Accessories.ToArray();
+        var probe = new Harmony("com.adyem.randomizedgear.checkoutfixture");
+        try
+        {
+            interruptedCopy = 0;
+            probe.Patch(AccessTools.Method(typeof(InventoryManager), "AddItem"),
+                postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptVendorDelivery)));
+            popup.Open(item, false, 1);
+            AccessTools.Method(typeof(TradePopup), "OnItemSelected").Invoke(popup, new object[] { popup.ConfirmItem });
+            Check(interruptedCopy != 0 && !GearRegistry.IsKnownGeneratedId(interruptedCopy) &&
+                VendorCheckout.Current == null && !VendorStock.PurchasePending && !popup.MenuList.IsOpen &&
+                !RandomizedModeState.VendorPurchaseInProgress && !RandomizedModeState.BypassInventoryRandomization &&
+                VendorStock.Serialize() == stock && VendorStock.Listed(trader, item) == preview &&
+                bag.Weapons.SequenceEqual(weapons) && bag.Accessories.SequenceEqual(accessories) &&
+                bag.GetItemQuantity(coupon, 0) == coupons && player.Gold == gold &&
+                PopupController.Instance.IsOpen && RandomizedModeState.VendorReveals.Count == 0,
+                "Interrupted vendor delivery changed funds, bag or offer");
+            PopupController.Instance.Close();
+        }
+        finally { probe.UnpatchSelf(); }
+    }
+
+    private static void CheckTransactions(InventoryManager inventory, Equipment weapon, Equipment accessory)
     {
         EquipmentReturnPatch.ReturnOwned(inventory, weapon, 1, 0);
         Check(inventory.GetItemQuantity(weapon, 0) == 1 && !RandomizedModeState.BypassInventoryRandomization,
@@ -1978,6 +3507,7 @@ internal static class GearChecks
             confirm.Invoke(popup, new object[] { popup.ConfirmItem });
             Check(player.Gold == unit * 3 && inventory.Weapons.Count == 0 &&
                 VendorStock.Quote == null, "Closed checkout charged gold");
+            CheckInterruptedPurchase(popup, weapon, preview);
             popup.Open(weapon, false, 3);
             var expectedTooltip = preview.GetTooltip(0);
             confirm.Invoke(popup, new object[] { popup.ConfirmItem });
@@ -2074,6 +3604,30 @@ internal static class GearChecks
             EquipmentReturnPatch.ReturnOwned(inventory, sold, 1, 0);
             GearInventory.Pinned = sold;
             sale.Favourite = true;
+            var originalSaleRow = inventory.Weapons.Single();
+            foreach (var afterRemoval in new[] { false, true })
+            {
+                var probe = new Harmony("com.adyem.randomizedgear.singleresalefixture");
+                try
+                {
+                    blockedRemoval = sold;
+                    observedDonorRemoval = false;
+                    probe.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                        prefix: afterRemoval ? null : new HarmonyMethod(typeof(GearChecks), nameof(AllowTestRemoval)),
+                        postfix: afterRemoval ? new HarmonyMethod(typeof(GearChecks), nameof(InterruptDonorRemoval)) : null);
+                    popup.Open(sold, true, 1);
+                    RejectSale("interrupted removal");
+                    Check(observedDonorRemoval == afterRemoval && inventory.Weapons.Single() == originalSaleRow &&
+                        originalSaleRow.Quantity == 1 && GearInventory.Pinned == sold && !VendorSale.Pending,
+                        "Failed sale changed pin, quote or inventory");
+                    RejectSale("interrupted quote replay");
+                }
+                finally
+                {
+                    blockedRemoval = null;
+                    probe.UnpatchSelf();
+                }
+            }
             popup.Open(sold, true, 1);
             confirm.Invoke(popup, new object[] { popup.ConfirmItem });
             Check(player.Gold == Mathf.RoundToInt(sold.Price * .3f) && player.Gold < unit &&
@@ -2084,8 +3638,9 @@ internal static class GearChecks
                 VendorStock.Listed(comparisonTrader, weapon) == preview && !GearPrices.CanBuy(menu, weapon, 1),
                 "Selling back reset a shop or changed another merchant");
             Plugin.ModLog.LogInfo("[GearSelfTest] Team identity, shop checkout and resale passed.");
-            CheckCouponStock(menu, inventory, trader);
+            CheckCouponStock(menu, inventory, trader, weapon, accessory);
             CheckLongInspection(menu, inventory, trader, weapon);
+            CheckBulkSale(menu, inventory, weapon, accessory);
             CheckInventoryMenu(inventory, weapon);
         }
         finally
@@ -2096,6 +3651,115 @@ internal static class GearChecks
             traderProperty.SetValue(menu, original, null);
             Object.Destroy(comparisonTrader);
             Object.Destroy(trader);
+        }
+    }
+
+    private static void CheckBulkSale(TradeMenu menu, InventoryManager inventory, Equipment weapon, Equipment accessory)
+    {
+        var sell = AccessTools.Field(typeof(TradeMenu), "sell");
+        var original = sell.GetValue(menu);
+        var player = PlayerController.Instance;
+        var team = new MonsterTeam();
+        var member = new MonsterTeamData();
+        team.Monsters.Add(member);
+        var teams = player.MonsterTeams.MonsterTeams;
+        teams.Add(team);
+        try
+        {
+            inventory.Clear();
+            sell.SetValue(menu, true);
+            var items = Enumerable.Range(1, 8).Select(i => Create(weapon, i, GearAffix.Attack)).ToList();
+            items.Add(Create(accessory, 8, GearAffix.Health));
+            items.Add(Create(accessory, 9, GearAffix.Health, GearAffix.Mana));
+            foreach (var item in items) inventory.AddItem(item, 1, 0);
+            GearInventory.Pinned = items[0];
+            if (!GearRegistry.TryGetRecord(items[1], out var locked) ||
+                !GearRegistry.TryGetRecord(items[2], out var star)) throw new Exception("Missing bulk fixture");
+            locked.Locked = star.Favourite = true;
+            member.Equipment.Add(items[3]);
+            AccessTools.Method(typeof(TradeMenu), "UpdateMenuList").Invoke(menu, null);
+            menu.PagedMenuList.Open(false, false);
+            menu.MenuList.SelectByIndex(0, false);
+            var popup = MultiChoicePopup.Instance;
+            void Quote(bool keepFirst = false)
+            {
+                var entry = (InventoryItem)menu.MenuList.CurrentSelected.Displayable;
+                BulkSale.Open(menu, entry.Equipment);
+                Check(popup.IsOpen && popup.MenuList.CurrentIndex == 0, "Bulk default");
+                GearSelfTest.Select(1);
+                Check(popup.MenuList.DisplayableItemCount == 7, "Expected four bulk rows and navigation");
+                if (keepFirst)
+                {
+                    GearSelfTest.Select(1);
+                    Check(popup.MenuList.CurrentSelected.Text.text == InventoryText.Current.Back, "Unsafe item action");
+                    GearSelfTest.Select(2);
+                    GearSelfTest.Select(5);
+                    GearSelfTest.Select(2);
+                    GearSelfTest.Select(1);
+                    Check(popup.MenuList.Lists.SelectMany(g => g).Any(r =>
+                        r.Text.text == ForgeText.Current.ToggleSale(false)), "Merchant exclusion lost on wrap");
+                    GearSelfTest.Select(0);
+                }
+                GearSelfTest.Select(5);
+                Check(popup.MenuList.DisplayableItemCount == 5, "Expected one final bulk row plus navigation");
+                GearSelfTest.Select(3);
+                Check(popup.MenuList.CurrentSelected.Text.text == ForgeText.Current.Cancel, "Unsafe confirmation");
+            }
+            player.Gold = 0;
+            Quote();
+            GearSelfTest.Select(0);
+            Check(!menu.MenuList.IsLocked && player.Gold == 0 && items.All(i => inventory.GetItemQuantity(i, 0) == 1),
+                "Bulk cancellation");
+            Quote();
+            member.Equipment.Add(items[4]);
+            GearSelfTest.Select(1);
+            Check(player.Gold == 0 && items.All(i => inventory.GetItemQuantity(i, 0) == 1), "Stale team protection");
+            PopupController.Instance.Close();
+            member.Equipment.Remove(items[4]);
+            Quote();
+            player.Gold = int.MaxValue;
+            GearSelfTest.Select(1);
+            Check(player.Gold == int.MaxValue && items.All(i => inventory.GetItemQuantity(i, 0) == 1), "Bulk overflow");
+            PopupController.Instance.Close();
+            player.Gold = 10;
+            var originalWeapons = inventory.Weapons.ToArray();
+            var originalAccessories = inventory.Accessories.ToArray();
+            var interruption = new Harmony("com.adyem.randomizedgear.bulkresalefixture");
+            try
+            {
+                blockedRemoval = GearForge.Eligible(GearRarity.Common).Last();
+                observedDonorRemoval = false;
+                interruption.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                    postfix: new HarmonyMethod(typeof(GearChecks), nameof(InterruptDonorRemoval)));
+                Quote();
+                GearSelfTest.Select(1);
+                Check(observedDonorRemoval && player.Gold == 10 && GearInventory.Pinned == items[0] &&
+                    originalWeapons.SequenceEqual(inventory.Weapons) && originalAccessories.SequenceEqual(inventory.Accessories) &&
+                    items.All(i => inventory.GetItemQuantity(i, 0) == 1), "Partial bulk sale was not restored");
+                PopupController.Instance.Close();
+            }
+            finally
+            {
+                blockedRemoval = null;
+                interruption.UnpatchSelf();
+            }
+            var kept = GearForge.Eligible(GearRarity.Common).First();
+            Quote(keepFirst: true);
+            GearSelfTest.Select(1);
+            var sold = items.Skip(4).Take(5).Where(i => i != kept).ToArray();
+            Check(sold.Length == 4 && inventory.GetItemQuantity(kept, 0) == 1, "Sold excluded gear");
+            Check(player.Gold == 10 + sold.Sum(VendorSale.Payout) &&
+                items.All(i => inventory.GetItemQuantity(i, 0) == (sold.Contains(i) ? 0 : 1)) &&
+                GearInventory.Pinned == items[0], "Bulk payout or exclusions");
+            PopupController.Instance.Close();
+            Plugin.ModLog.LogInfo("[GearSelfTest] Bulk sale review, cancellation, exclusions, stale team and overflow passed.");
+        }
+        finally
+        {
+            teams.Remove(team);
+            GearInventory.Pinned = null;
+            sell.SetValue(menu, original);
+            inventory.Clear();
         }
     }
 
@@ -2143,16 +3807,14 @@ internal static class GearChecks
         }
     }
 
-    private static void CheckCouponStock(TradeMenu menu, InventoryManager inventory, GameObject trader)
+    private static void CheckCouponStock(TradeMenu menu, InventoryManager inventory, GameObject trader,
+        Equipment baseWeapon, Equipment template)
     {
         var player = PlayerController.Instance;
         var oldRank = player.Rank;
         var gold = player.Gold;
         var coupon = Prefabs.Instance.ArenaCouponPrefab;
         var popup = menu.TradePopup;
-        var template = GameController.Instance.WorldData.Referenceables.OfType<Equipment>()
-            .First(e => e.GetType() == typeof(Equipment) && !e.IsRelic && e.UpgradesFrom == null &&
-                e.Type != Equipment.EquipmentType.Weapon);
         var item = Object.Instantiate(template, trader.transform);
         item.CouponPrice = 3;
         var stock = trader.AddComponent<TradeInventory>();
@@ -2230,8 +3892,39 @@ internal static class GearChecks
             Check(!menu.MenuList.IsLocked && !popup.MenuList.IsOpen && VendorStock.Quote == null &&
                 VendorStock.Listed(trader, item) == couponPreview && inventory.GetItemQuantity(coupon, 0) == 0 &&
                 inventory.Accessories.Count == 1 && player.Gold == gold, "Coupon comparison changed shop state");
-            ShopInspection.Browse(menu, item);
-            GearSelfTest.Select(0);
+            var firstHost = new GameObject("Scout");
+            var secondHost = new GameObject("Medic");
+            var firstWearer = AddTestWearer(firstHost);
+            var secondWearer = AddTestWearer(secondHost);
+            try
+            {
+                var matching = Create(baseWeapon, 20, GearAffix.Magic, GearAffix.Health);
+                if (!GearRegistry.TryGetRecord(matching, out var partner)) throw new Exception("Missing set piece");
+                partner.Set = couponOffer.Set;
+                secondWearer.Equipment.Equipment[0] = matching;
+                var seedBefore = GearSeed.Serialize();
+                var stockBefore = VendorStock.Serialize();
+                DropNotices.Configure(false, GearRarity.Rare, false, false);
+                Check(DropNotices.WearerHint(couponPreview, couponOffer, true) == "", "Disabled shop hint");
+                DropNotices.Configure(false, GearRarity.Rare, false, true);
+                ShopInspection.Browse(menu, item);
+                GearSelfTest.Select(0);
+                var hint = PopupController.Instance.Description.text;
+                Check(hint.Contains("Medic  #3") && hint.Contains(GearSets.Name(couponOffer.Set) + " (2)") &&
+                    !hint.Contains("Scout  #") && secondWearer.Equipment.Equipment[2] == null,
+                    "Shop ignored set unlock or equipped preview");
+                Check(GearSeed.Serialize() == seedBefore && VendorStock.Serialize() == stockBefore &&
+                    GearRegistry.SerializeRecord(couponOffer) == offerBefore && VendorStock.Quote == null,
+                    "Wearer inspection mutated stock or loot sequence");
+            }
+            finally
+            {
+                DropNotices.Configure(false, GearRarity.Rare, false, true);
+                player.Monsters.Active.Remove(firstWearer);
+                player.Monsters.Active.Remove(secondWearer);
+                Object.Destroy(firstHost);
+                Object.Destroy(secondHost);
+            }
             GearInventory.Pinned = null;
             inventory.RemoveItem(pinnedRing, 1, 0);
             Check(PopupController.Instance.IsOpen && menu.MenuList.IsLocked &&
@@ -2272,6 +3965,7 @@ internal static class GearChecks
             Check(inventory.GetItemQuantity(coupon, 0) == 3 * cost + 1 && inventory.Accessories.Count == 0 &&
                 VendorStock.Listed(trader, item) == couponPreview, "Charged a revised coupon price");
             stock.LimitedQuantity = true;
+            CheckInterruptedPurchase(popup, item, couponPreview);
             Open(1);
             Confirm();
             Check(inventory.GetItemQuantity(coupon, 0) == 2 * cost + 1 && player.Gold == gold &&
@@ -2341,6 +4035,37 @@ internal static class GearChecks
             Check(record.Locked && common.GetTooltip(0).Contains(GearTerms.Current.Locked) &&
                 common.GetName() == (GearRegistry.GetSourceEquipment(record) ?? common).GetOriginalName(), "Lock action");
             CheckLootMenu(menu);
+            var beforeStorage = GearRegistry.SerializeRecord(record);
+            CheckInterruptedStash(inventory, common, record, true);
+            row.SetDisplayable(entry);
+            select.Invoke(menu, new object[] { row });
+            GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 2);
+            Check(record.Stashed && inventory.GetItemQuantity(common, 0) == 0 &&
+                !GearStash.Move(common, record, true) && GearRegistry.Stash.Single() == record, "Stash deposit");
+            Check(new GearGuide(menu.MenuList).WearerInfo(common.ID) == GearStash.Text.Name,
+                "Stashed item listed as bag gear");
+            CheckInterruptedStash(inventory, common, record, false);
+            var bagFilter = GearFilter.Title(inventory.Weapons);
+            GearStash.Browse(menu);
+            GearSelfTest.Select(1); // Filter after the only stored item.
+            GearSelfTest.Select(3); // Exact rarity.
+            GearSelfTest.Select(0); // Common.
+            GearSelfTest.Select(1); // Filter again.
+            GearSelfTest.Select(6); // Narrow.
+            GearSelfTest.Select(5); // More filters.
+            GearSelfTest.Select(2); // Favourite.
+            Check(MultiChoicePopup.Instance.MenuList.DisplayableItemCount == 3 &&
+                record.Stashed && inventory.GetItemQuantity(common, 0) == 0 &&
+                GearFilter.Title(inventory.Weapons) == bagFilter, "Stash filters changed inventory or bag filters");
+            GearSelfTest.Select(2); // Close the stash.
+            AccessTools.Method(typeof(InventoryMenu), "ShowSortItemsPopup").Invoke(menu, null);
+            GearSelfTest.Select(8);
+            GearSelfTest.Select(0);
+            GearSelfTest.Select(0);
+            Check(!record.Stashed && inventory.GetItemQuantity(common, 0) == 1 && !menu.MenuList.IsLocked &&
+                !GearStash.Move(common, record, false) && GearRegistry.SerializeRecord(record) == beforeStorage,
+                "Stash withdrawal changed gear or paid twice");
+            entry = inventory.Weapons.Single(i => i.Item == common);
             for (var option = 0; option < 4; option++)
             {
                 AccessTools.Method(typeof(InventoryMenu), "ShowSortItemsPopup").Invoke(menu, null);
@@ -2353,13 +4078,14 @@ internal static class GearChecks
             select.Invoke(menu, new object[] { row });
             GearSelfTest.Select(3);
             Check(GearInventory.Pinned == common, "Pin action");
+            Check(!GearStash.Move(common, record, true), "Stashed comparison pin");
             row.SetDisplayable(inventory.Weapons.Single(i => i.Item == rare));
             select.Invoke(menu, new object[] { row });
             GearSelfTest.Select(4);
             var comparison = GearComparison.Rows(common, rare);
             var magic = GearRegistry.GetAffixName(GearAffix.Magic);
             var attack = GearRegistry.GetAffixName(GearAffix.Attack);
-            Check(comparison.Contains($"- {magic}: 120 -> 0") && comparison.Contains($"+ {attack}: 0 -> 25"),
+            Check(comparison.Contains($"- {magic}: 300 -> 0") && comparison.Contains($"+ {attack}: 0 -> 25"),
                 "Comparison signs");
             var comparisonRows = MultiChoicePopup.Instance.MenuList.Lists.SelectMany(group => group).ToList();
             void VerifyAccent(string prefix, Color expected)
@@ -2444,6 +4170,34 @@ internal static class GearChecks
             Filter(0);
             named.SourceEquipmentId = sourceId;
             ExpectVisible(common, rare, legendary);
+            named.Gem = GearAffix.Mana;
+            named.Enchant = GearAffix.HealingEffect;
+            record.Gem = GearAffix.Health;
+            record.Implicit = GearAffix.CritChance;
+            void SourceFilter(string source, string value, bool narrow = false)
+            {
+                Filter(narrow ? 6 : 5);
+                if (narrow) PickFilter(InventoryText.Current.MoreFilters);
+                PickFilter(InventoryText.Current.Modifier);
+                PickFilter(source);
+                PickFilter(value);
+            }
+            SourceFilter(ForgeText.Current.Gem, InventoryText.Current.All);
+            ExpectVisible(common, rare);
+            SourceFilter(ForgeText.Current.Enchant, GearRegistry.GetAffixName(GearAffix.HealingEffect), true);
+            ExpectVisible(rare);
+            Filter(5);
+            PickFilter(InventoryText.Current.RemoveFilter);
+            PickFilter($"{ForgeText.Current.Enchant}: {GearRegistry.GetAffixName(GearAffix.HealingEffect)}");
+            ExpectVisible(common, rare);
+            SourceFilter(GearTerms.Current.Fixed, GearRegistry.GetAffixName(GearAffix.CritChance));
+            ExpectVisible(common);
+            SourceFilter(ForgeText.Current.Gem, GearRegistry.GetAffixName(GearAffix.Mana));
+            ExpectVisible(rare);
+            Check(!GearFilter.MeetsRoll(named, GearAffix.HealingEffect, 95), "Enchantment counted as a roll");
+            named.Gem = named.Enchant = record.Gem = record.Implicit = null;
+            Filter(0);
+            ExpectVisible(common, rare, legendary);
             Plugin.ModLog.LogInfo("[GearSelfTest] Item name grouping, cancellation and compound search passed.");
             Filter(5);
             GearSelfTest.Select(0);
@@ -2506,7 +4260,7 @@ internal static class GearChecks
             GearSelfTest.Select(0);
             Check(menu.PagedMenuList.Displayables.Count == 1 && inventory.Weapons.Count == 3 &&
                 ((InventoryItem)menu.PagedMenuList.Displayables[0]).Item == legendary, "Legendary filter");
-            Check(GearComparison.Rows(common, legendary).Contains($"+ {attack}: 0 -> 84"), "Hybrid comparison");
+            Check(GearComparison.Rows(common, legendary).Contains($"+ {attack}: 0 -> 210"), "Hybrid comparison");
             Check(GearRegistry.TryGetRecord(legendary, out var setPiece), "Missing set test piece");
             var originalRelics = GameModeManager.Instance.RelicMode;
             var originalEcho = setPiece.RelicEchoEquipmentId;
@@ -2574,7 +4328,7 @@ internal static class GearChecks
         {
             AccessTools.Method(typeof(InventoryMenu), "ShowSortItemsPopup").Invoke(menu, null);
             Select(6);
-            Check(MultiChoicePopup.Instance.MenuList.DisplayableItemCount == 9 && menu.MenuList.IsLocked,
+            Check(MultiChoicePopup.Instance.MenuList.DisplayableItemCount == 11 && menu.MenuList.IsLocked,
                 "Loot editor did not open");
         }
         Open();
@@ -2603,12 +4357,36 @@ internal static class GearChecks
             (string)reopened["Loot", "AnySet"].BoxedValue == "EternalFlame, Dawnkeeper" &&
             reopened.Bind("Other", "Keep", 0, "Isolation test").Value == 77, "Loot editor persistence");
         Open();
-        Select(0, 5, 6, 3, 4, 8);
+        Select(0, 5, 6, 3, 4, 10);
         Check(LootFilter.Current?.Matches(sample) == true, "Cancel altered live rule");
         Open();
         Select(0, 5, 6, 0, 3, 4, 7);
         Check(LootFilter.Current == null && !menu.MenuList.IsLocked && GearSeed.Serialize() == seed,
             "Loot editor disable or seed change");
+        Open();
+        Select(8, 0, 5);
+        Check(!DropNotices.Enabled && !menu.MenuList.IsLocked, "Cancelled notice settings persisted");
+        Open();
+        Select(8, 0, 1, 3, 2, 3, 4, 7);
+        var notices = new BepInEx.Configuration.ConfigFile(path, false);
+        LootFilter.Bind(notices);
+        Check(DropNotices.Enabled && LootFilter.Current == null &&
+            (GearRarity)notices["Loot", "NoticeRarity"].BoxedValue == GearRarity.Epic &&
+            (bool)notices["Loot", "NoticeFavouritesOnly"].BoxedValue &&
+            !(bool)notices["Loot", "NoticeWearer"].BoxedValue, "Independent notice configuration");
+        Open();
+        Select(8, 0, 4, 7);
+        Check(!DropNotices.Enabled && !menu.MenuList.IsLocked, "Notice disable");
+        Open();
+        Select(9, 0, 4);
+        Check(!BattleSalvage.Batch && !menu.MenuList.IsLocked, "Cancelled batch enabled");
+        Open();
+        Select(9, 0, 1, 1, 2, 3, 3, 7);
+        Check(BattleSalvage.Batch && BattleSalvage.Through == GearRarity.Magic && BattleSalvage.KeepRoll == 100 &&
+            LootFilter.Current == null && !DropNotices.Enabled, "Batch settings ignored or affected visibility");
+        Open();
+        Select(9, 0, 3, 7);
+        Check(!BattleSalvage.Batch && !menu.MenuList.IsLocked, "Saved batch not restored");
         Plugin.ModLog.LogInfo("[GearSelfTest] Loot menu navigation, cancellation, persistence and disable passed.");
     }
 
@@ -2653,7 +4431,8 @@ internal static class GearChecks
                     "Forge display " + language);
                 var labels = new[] { forge.Temper, forge.Level, forge.Single, forge.Bulk,
                     forge.Extract, forge.Imprint, forge.Target, forge.Echo, forge.AutoStar, forge.ApplyLoot,
-                    forge.Return, forge.ClearStats, forge.Cancel, forge.Attune, forge.Discover };
+                    forge.Return, forge.ClearStats, forge.Cancel, forge.Attune, forge.Discover,
+                    forge.SellBatch, forge.Excluded, GearText.Hunting, GearText.SetOdds.Title, GearText.WeaponOdds };
                 Check(labels.All(s => !string.IsNullOrWhiteSpace(s)) && labels.Distinct().Count() == labels.Length,
                     "Ambiguous forge actions " + language);
                 var stats = Enum.GetValues(typeof(GearAffix)).Cast<GearAffix>().Select(terms.Stat).ToList();
@@ -2739,7 +4518,124 @@ internal static class GearChecks
                 Check(popup.IsOpen && popup.Description.text == GearGuide.ShopRows(GearGenerator.GetPartyItemLevel(),
                     GearProgression.Current) && GearSeed.Serialize() == seed, "Guide shop odds or seed changed");
                 Return();
-                GearSelfTest.Select(echoes ? 7 : 6);
+                var progress = ProgressManager.Instance;
+                var database = progress.MonsterDatabase;
+                var huntCursor = GearSeed.HuntPosition;
+                try
+                {
+                    var monsters = GameController.Instance.WorldData.Referenceables.OfType<Monster>().ToList();
+                    var pool = GearGenerator.RewardPool(GameController.Instance.WorldData);
+                    var covered = monsters.Where(m => m != null && m.ID > 0 && !string.IsNullOrEmpty(m.Name) &&
+                        m.MonsterTypes?.Any(t => t != EMonsterType.None) == true).GroupBy(m => m.ID).Select(g => g.First()).ToList();
+                    Check(covered.Count > 18, "No expanded hunting profiles");
+                    foreach (var m in covered)
+                    {
+                        var profile = WildHunts.Profile(m);
+                        var bases = pool.Where(e => e.name == profile.first || e.name == profile.second).ToArray();
+                        Check(profile.stat.HasValue && bases.Length == 2 && bases.All(e =>
+                            GearGenerator.IsAllowedForEquipment(profile.stat.Value, e.Type == Equipment.EquipmentType.Weapon)),
+                            "Missing or illegal hunt route for " + m.Name + ": " + profile);
+                    }
+                    Plugin.ModLog.LogInfo($"[Hunts] Validated {covered.Count} typed monster entries against the live gear pool.");
+                    var species = new[] { "Catzerker", "Frosty", "Rocky", "Blob", "Magmapillar", "Vaero",
+                        "Yowie", "Monk", "Grummy", "Tengu", "Fungi", "Nightwing", "GoblinHood", "IceBlob",
+                        "Caraglow", "BladeWidow", "Kame", "Targoat" };
+                    var known = species.Select(name => monsters.FirstOrDefault(m => m.name == name) ??
+                        throw new Exception("Missing monster prefab " + name)).ToList();
+                    progress.MonsterDatabase = known.Select(m => new MonsterData { MonsterId = m.ID, Hatched = true }).ToList();
+                    var routes = WildHunts.Routes(progress.MonsterDatabase).ToList();
+                    foreach (var m in known)
+                        Check(routes.Count(r => r.monster == m.GetName()) == 2, "Missing preferred bases: " + m.Name);
+                    progress.MonsterDatabase = new List<MonsterData>
+                    {
+                        new() { MonsterId = known[0].ID, Hatched = true },
+                        new() { MonsterId = known[1].ID, Hatched = false }
+                    };
+                    Check(WildHunts.Routes(progress.MonsterDatabase).All(r => r.monster == known[0].GetName()),
+                        "Unhatched hunt disclosed");
+                    GearSelfTest.Select(echoes ? 7 : 6);
+                    foreach (var tab in new[] { 0, 1 })
+                    {
+                        GearSelfTest.Select(tab);
+                        GearSelfTest.Select(0);
+                        Check(popup.IsOpen && popup.Description.text.Contains(known[0].GetName()) &&
+                            !popup.Description.text.Contains(known[1].GetName()), "Hunting index");
+                        if (tab == 0)
+                        {
+                            var poolSize = GearGenerator.RewardPool(GameController.Instance.WorldData).Count;
+                            var chance = 3.75 + 2.5 / poolSize;
+                            var level = GearGenerator.GetWorldItemLevel();
+                            var rare = GearBalance.ShopOdds(level, GearProgression.Current).Skip((int)GearRarity.Rare).Sum();
+                            Check(popup.Description.text.Contains($"{chance:0.###}%") &&
+                                popup.Description.text.Contains($"{GearTerms.Current.Rank(GearRarity.Rare)}+ {chance * rare:0.###}%"),
+                                "Catzerker item odds omitted unrestricted pool or rarity gate");
+                        }
+                        else
+                        {
+                            var route = WildHunts.ModifierRoutes(progress.MonsterDatabase,
+                                GearGenerator.GetWorldItemLevel(), GearProgression.Current).Single();
+                            Check(route.stat == GearAffix.CritChance && route.percent > 0 &&
+                                route.percent < WildHunts.Chance && popup.Description.text.Contains($"{route.percent:0.###}%"),
+                                "Modifier hunt did not show the random roll chance");
+                        }
+                        Return();
+                        GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 2);
+                    }
+                    GearSelfTest.Select(2);
+                    foreach (var profileIndex in new[] { 0, 1, 2 })
+                    {
+                        GearSelfTest.Select(profileIndex);
+                        GearSelfTest.Select(0);
+                        var stat = new[] { GearAffix.Attack, GearAffix.Magic, GearAffix.HybridOffense }[profileIndex];
+                        var odds = WildHunts.WeaponRoutes(progress.MonsterDatabase, stat).Single();
+                        // Catzerker favours two 60% Attack weapons; the remaining
+                        // quarter also has a nonzero chance to roll this profile.
+                        var floor = profileIndex == 0 ? 4.5 : 1.5;
+                        Check(odds.percent > floor && odds.percent < floor + 2.5 &&
+                            popup.IsOpen && popup.Description.text.Contains(known[0].GetName()) &&
+                            popup.Description.text.Contains($"{odds.percent:0.00}%") &&
+                            !popup.Description.text.Contains(known[1].GetName()), "Weapon hunt odds");
+                        Return();
+                        GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 2);
+                    }
+                    GearSelfTest.Select(3);
+                    GearSelfTest.Select(3);
+                    GearSelfTest.Select(0);
+                    GearSelfTest.Select(0);
+                    Check(popup.IsOpen && popup.Description.text.Contains(GearText.SetOdds.Here) &&
+                        popup.Description.text.Contains(Utils.LocalizeString("Magma Chamber", true)) &&
+                        popup.Description.text.Contains(GearText.SetOdds.Favoured), "Hunt regional set details");
+                    Return();
+                    GearSelfTest.Select(3);
+                    GearSelfTest.Select(1);
+                    GearSelfTest.Select(1);
+                    Check(popup.IsOpen && popup.Description.text.Contains(GearSets.Text.Best) &&
+                        Enumerable.Range(2, 3).All(tier => popup.Description.text.Contains(
+                            GearSets.Text.Bonus(GearSet.FrozenGuardian, tier))), "Hunting set tiers");
+                    Return();
+                    GearSelfTest.Select(2);
+                    GearSelfTest.Select(0);
+                    Check(popup.IsOpen && popup.Description.text.Contains(GearRegistry.TooltipHeader(record)) &&
+                        popup.Description.text.Contains(GearSets.Text.Bag), "Owned piece from hunting");
+                    Return();
+                    GearSelfTest.Select(1);
+                    GearSelfTest.Select(3);
+                    GearSelfTest.Select(4);
+                    GearSelfTest.Select(4);
+                    GearSelfTest.Select(0);
+                    GearSelfTest.Select(0);
+                    Check(MultiChoicePopup.Instance.MenuList.DisplayableItemCount == 3,
+                        "Combined hunting search disclosed an unhatched monster");
+                    GearSelfTest.Select(0);
+                    Check(popup.IsOpen && popup.Description.text.Contains(GearText.SoloVictory) &&
+                        popup.Description.text.Contains("%"), "Combined hunt details");
+                    Return();
+                    for (var depth = 0; depth < 4; depth++)
+                        GearSelfTest.Select(MultiChoicePopup.Instance.MenuList.DisplayableItemCount - 2);
+                    Check(GearSeed.Serialize() == seed && GearSeed.HuntPosition == huntCursor, "Guide rolled loot");
+                }
+                finally { progress.MonsterDatabase = database; }
+                GearSelfTest.Select(echoes ? 8 : 7);
                 Check(!menu.MenuList.IsLocked && menu.PagedMenuList.Displayables.Count == 1 &&
                     GearInventory.Pinned != null, "Guide left inventory locked or cleared view");
             }
@@ -2825,7 +4721,26 @@ internal static class GearChecks
             target.CurrentStats = new MonsterStats { dodgeChance = .20f };
             cape.CalculateMonsterStats(target, 1f);
             Near(target.CurrentStats.dodgeChance, .228f, "Dodge uses remaining hit chance");
+            var boost = Create(accessory, 42, GearAffix.GeneralDamage);
+            var blade = Create(weapon, 42, GearAffix.Magic, GearAffix.GeneralDamage);
+            Near(boost.DamageBonus, .05f, "General damage accessory");
+            Near(blade.DamageBonus, .05f, "General damage weapon");
+            Check(GearRegistry.TryGetRecord(blade, out var bladeRecord), "Missing damage roll");
+            var savedBlade = GearRegistry.SerializeRecord(bladeRecord);
+            var restoredBlade = GearRegistry.ParseRecord(savedBlade, "RGM15");
+            Check(restoredBlade != null && restoredBlade.Affixes.Contains(GearAffix.GeneralDamage) &&
+                GearRegistry.SerializeRecord(restoredBlade) == savedBlade, "Damage roll round trip");
+            Near(GearBalance.GetMagnitude(GearAffix.GeneralDamage, 1, 10000, false), .015f, "Starting damage");
+            Check(boost.GetTooltip(0).Contains("+5% " + GearRegistry.GetAffixName(GearAffix.GeneralDamage)),
+                "General damage tooltip");
+            target.CurrentStats = new MonsterStats { damageMultiplicator = 1f };
+            boost.CalculateMonsterStats(target, 1f);
+            blade.CalculateMonsterStats(target, .5f);
+            Near(target.CurrentStats.damageMultiplicator, 1.05f * 1.025f, "General damage offhand stacking");
             var hammer = Create(weapon, 42, GearAffix.Attack, GearAffix.FirstHitDamage, GearAffix.NonCritDamage);
+            var previewGear = new[] { hammer };
+            var firstBonus = LoadoutStats.Effect(previewGear, GearAffix.FirstHitDamage);
+            var normalBonus = LoadoutStats.Effect(previewGear, GearAffix.NonCritDamage);
             var queue = host.AddComponent<BaseAction>();
             queue.ActionQueue.Add(new ActionDamage.DamageQueueItem { target = target });
             queue.ActionQueue.Add(new ActionDamage.DamageQueueItem { target = target });
@@ -2838,6 +4753,8 @@ internal static class GearChecks
                 var amount = 100f;
                 hammer.OnActionDamageHit(action, target, ref amount, critical);
                 Near(amount, (hit == 0 ? 115f : 100f) * (critical ? 1f : 1.09f), "Native weapon hit");
+                Near(amount, 100f * (hit == 0 ? 1f + firstBonus : 1f) * (critical ? 1f : 1f + normalBonus),
+                    "Loadout conditional bonuses disagree with native weapon hit");
             }
             target.CurrentStats = new MonsterStats { health = 1000, damageReduction = 1f, healthMulti = 1f, BuffMultiplier = 1f };
             Array.Clear(manager.Equipment, 0, manager.Equipment.Length);
@@ -2926,6 +4843,12 @@ internal static class GearChecks
                     queue.ActionQueueCounter = hit;
                     var damage = 100f;
                     item.OnActionDamageHit(action, caster, ref damage, critical);
+                    if (!critical)
+                    {
+                        var factors = SkillForecast.HitFactors(item);
+                        Near(100f * factors.normal * (hit == 0 ? factors.opening : 1f), damage,
+                            "Echo hit forecast " + name);
+                    }
                     Near(damage, name == "One Punch Fist" ? (hit == 0 ? 130 : 100) : (critical ? 100 : 120),
                         name + " action hit " + hit);
                     if (hit != 0) continue;
@@ -3092,7 +5015,30 @@ internal static class GearChecks
             Near(stats.shieldMultiplicator, 1f, "Incoming shield changed outgoing shield");
         }
         Array.Clear(slots, 0, slots.Length);
-        Plugin.ModLog.LogInfo("[GearSelfTest] Mana, incoming support and resistance modifiers passed.");
+        foreach (var stat in new[] { GearAffix.ManaPercent, GearAffix.HealingReceived, GearAffix.ShieldReceived,
+            GearAffix.DebuffResistance, GearAffix.CritResistance })
+        foreach (var stacked in new[] { false, true })
+        {
+            slots[1] = stacked ? Create(weapon, 42, GearAffix.Magic, stat) : Create(weapon, 42, GearAffix.Magic);
+            if (!GearRegistry.TryGetRecord(slots[1], out var record)) throw new Exception("No enchant target");
+            record.Enchant = stat;
+            caster.CurrentStats = new MonsterStats { manaMulti = 1, receiveHealMultiplicator = 1,
+                receiveShieldMultiplicator = 1, DebuffProbability = 1 };
+            manager.CalculateMonsterStats();
+            var actual = caster.CurrentStats;
+            var amount = GearBalance.GetMagnitude(stat, 42, 10000, true) * (stacked ? 1.1f : .1f);
+            var observed = stat switch
+            {
+                GearAffix.ManaPercent => 2 * (actual.manaMulti - 1),
+                GearAffix.HealingReceived => actual.receiveHealMultiplicator - 1,
+                GearAffix.ShieldReceived => actual.receiveShieldMultiplicator - 1,
+                GearAffix.DebuffResistance => 1 - actual.DebuffProbability,
+                _ => -actual.GettingCriticalHitModifier
+            };
+            Near(observed, amount, $"Enchant {stat} stacked={stacked}");
+        }
+        Array.Clear(slots, 0, slots.Length);
+        Plugin.ModLog.LogInfo("[GearSelfTest] Mana, incoming support, resistance and enchant stacking passed.");
     }
 
     private static void CheckSets(Monster caster, ActionDamage action, SkillManager skills, Equipment weapon, Equipment accessory)
@@ -3183,6 +5129,10 @@ internal static class GearChecks
                 if (i < 3) slots[i] = pieces[i];
             }
             var snapshot = slots.ToArray();
+            var whole = GearSets.LoadoutChanges(pieces.Take(2).ToArray(), pieces.Skip(2).Take(2).ToArray());
+            Check(whole.Length == 2 && whole[0].Body.Contains(GearSets.Text.Lose) &&
+                whole[1].Body.Contains(GearSets.Text.Gain) && GearSets.LoadoutChanges(snapshot, snapshot.Reverse().ToArray()).Length == 0,
+                "Whole-build mixed set changes or slot reorder");
             var lost = $"{GearSets.Text.Lose}: {GearSets.Text.Bonus(GearSet.EternalFlame, 2)}";
             var gained = $"{GearSets.Text.Gain}: {GearSets.Text.Bonus(GearSet.FrozenGuardian, 2)}";
             Check(GearSets.Swap(manager, 1, pieces[3]) == $"{lost} / {gained}" &&
@@ -3662,6 +5612,12 @@ internal static class GearChecks
             var prefix = text.CanEquip + ": ";
             var sphere = donors.Single(d => d.GetOriginalName() == "Droid Sphere");
             var stone = donors.Single(d => d.GetOriginalName() == "Grey Stone");
+            var detail = RelicEchoCatalog.GetDescription(stone);
+            Check(stone is EquipmentAddBuff effect && effect.BuffCount > 0 && stone.OnlyUnshifted &&
+                detail.Contains($"grant {effect.BuffCount} random buffs") &&
+                stone.HealBonus > 0 && stone.ShieldBonus > 0 && stone.DamageReduction > 0,
+                "Grey Stone description must reflect the installed donor");
+            Plugin.ModLog.LogInfo("[Trials] Grey Stone: " + detail);
             var seed = GearSeed.Serialize();
             Check(RelicEchoCatalog.Wearers(sphere, new[] { blob }) == prefix + text.None, "Ineligible wearer");
             Check(RelicEchoCatalog.Wearers(sphere, new[] { blob, robot, robot, changeling,
@@ -3701,9 +5657,11 @@ internal static class GearChecks
                 record.LegendaryEffect == power, "Power changed on replacement");
             Check(gear.OnlyFamiliars == donor.OnlyFamiliars && gear.OnlyUnshifted == donor.OnlyUnshifted &&
                 gear.MonsterTypeRestriction == donor.MonsterTypeRestriction, "Restrictions " + donor.name);
-            Near(gear.DamageBonus, donor.DamageBonus, "Echo damage");
+            var expectedBonus = donor.DamageBonus + GearRegistry.GetAffixMagnitude(gear, GearAffix.GeneralDamage);
+            Near(gear.DamageBonus, expectedBonus, "Echo damage");
+            Near(GearComparison.ItemValue(gear, GearAffix.GeneralDamage), expectedBonus, "Echo comparison");
             GearRegistry.RefreshLoadedEquipment();
-            Near(gear.DamageBonus, donor.DamageBonus, "Echo applied twice");
+            Near(gear.DamageBonus, expectedBonus, "Echo applied twice");
             Check(GearRegistry.GetAdditionalTooltip(gear, record).Contains(donor.GetOriginalName()), "Echo tooltip");
             var result = UpgradeInteraction.RarityResult(record, isWeapon);
             Check(result.Contains(GearRegistry.PowerTooltip(power)) && result.Contains(donor.GetOriginalName()) &&

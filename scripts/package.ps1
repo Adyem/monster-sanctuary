@@ -7,6 +7,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 & (Join-Path $PSScriptRoot 'test-gear-prices.ps1')
 & (Join-Path $PSScriptRoot 'test-vendor.ps1')
 & (Join-Path $PSScriptRoot 'test-battle-salvage.ps1')
+& (Join-Path $PSScriptRoot 'test-bag-snapshot.ps1')
 & (Join-Path $PSScriptRoot 'test-powers.ps1')
 & (Join-Path $PSScriptRoot 'test-journal.ps1')
 & (Join-Path $PSScriptRoot 'test-gear-sets.ps1')

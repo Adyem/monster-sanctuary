@@ -39,6 +39,14 @@ internal sealed class SalvageSession
 internal static class BattleSalvage
 {
     internal static bool Enabled;
+    internal static bool Batch;
+    internal static GearRarity Through;
+    internal static int KeepRoll = 105;
+
+    internal static bool Matches(GearRecord item) =>
+        Through is >= GearRarity.Common and <= GearRarity.Rare && item.Rarity <= Through &&
+        item.Set == GearSet.None && !item.Affixes.Contains(GearAffix.DamageReduction) &&
+        KeepRoll is >= 85 and <= 115 && GearSort.BestRoll(item) < KeepRoll * 100;
 
     // Both native lists are cleared immediately after ShowRewards returns.
     internal static PopupController.PopupDelegate Wrap(List<InventoryItem> common,
@@ -51,13 +59,25 @@ internal static class BattleSalvage
                 .Select(row => row.Item).OfType<Equipment>().Distinct().ToArray();
             if (drops.Length == 0) return resume;
             var eligible = new HashSet<Equipment>(GearForge.Eligible(GearRarity.Rare));
-            var offers = drops.Where(eligible.Contains).Select(item =>
+            var batch = Batch;
+            var inventory = PlayerController.Instance.Inventory;
+            var offers = drops.Where(item => eligible.Contains(item) && (!batch ||
+                GearRegistry.TryGetRecord(item, out var r) && Matches(r))).Select(item =>
             {
                 if (!GearRegistry.TryGetRecord(item, out var record)) throw new InvalidOperationException("Missing drop");
                 return (item, snapshot: GearRegistry.SerializeRecord(record),
                     label: $"{item.GetName()} | {GearRegistry.TooltipHeader(record)}");
             }).ToArray();
             if (offers.Length == 0) return resume;
+            var review = new BatchReview(offers.Length);
+            bool ValidBatch()
+            {
+                if (!Batch || !RandomizedModeState.Active || inventory != PlayerController.Instance?.Inventory) return false;
+                var current = new HashSet<Equipment>(GearForge.Eligible(GearRarity.Rare));
+                return offers.All(o => current.Contains(o.item) &&
+                    GearRegistry.TryGetRecord(o.item, out var record) && Matches(record) &&
+                    GearRegistry.SerializeRecord(record) == o.snapshot);
+            }
 
             var started = false;
             var session = new SalvageSession(resume.Invoke);
@@ -76,6 +96,32 @@ internal static class BattleSalvage
             void ShowDrops()
             {
                 var text = ForgeText.Current;
+                if (batch)
+                {
+                    if (!ValidBatch()) { session.Finish(); return; }
+                    var selection = review.SelectedIndices().Select(i => offers[i].item).ToArray();
+                    var payout = GearForge.Returns(selection);
+                    var labels = new List<string> { text.KeepAll };
+                    for (int i = review.Offset; i < review.End; i++)
+                        labels.Add($"{(review.Includes(i) ? "[x]" : "[ ]")} {offers[i].label}");
+                    var total = $"{selection.Length} / {payout}";
+                    if (review.Paged) labels.Add($"{text.Next} ({review.Offset / BatchReview.Size + 1}/{(offers.Length - 1) / BatchReview.Size + 1})");
+                    if (review.CanConfirm) labels.Add(text.Bulk);
+                    Open($"{total} | {text.Excluded}: {drops.Length - selection.Length}", labels.ToArray(), choice =>
+                    {
+                        if (choice <= 0 || choice >= labels.Count) { session.Finish(); return; }
+                        if (choice <= review.End - review.Offset) { Choose(review.Offset + choice); return; }
+                        if (review.Choose(choice) != BatchReview.Action.Confirm) { ShowDrops(); return; }
+                        if (!ValidBatch() || !GearForge.Balance.CanReceive(payout)) { session.Finish(); return; }
+                        Open($"{text.Destroy}? {total}", new[] { text.Cancel, text.Destroy + " -> " + payout }, confirm =>
+                        {
+                            if (confirm == 1 && (!ValidBatch() || !GearForge.Dismantle(selection)))
+                                Plugin.ModLog.LogWarning("Battle batch cancelled: selection changed.");
+                            session.Finish();
+                        });
+                    });
+                    return;
+                }
                 Open(text.Destroy + "?", new[] { text.KeepAll }.Concat(offers.Select(o => o.label)).ToArray(), Choose);
             }
             void Choose(int index)
@@ -88,6 +134,17 @@ internal static class BattleSalvage
                     GearForge.Eligible(GearRarity.Rare).Contains(offer.item);
                 if (!Unchanged() || !GearRegistry.TryGetRecord(offer.item, out var record)) { session.Finish(); return; }
                 var text = ForgeText.Current;
+                if (batch)
+                {
+                    var preview = new[] { text.Return, text.ToggleSalvage(review.Includes(index - 1)) }.Concat(GearRegistry.StatLabels(record,
+                        offer.item.Type == Equipment.EquipmentType.Weapon)).ToArray();
+                    Open(offer.label, preview, action =>
+                    {
+                        if (action == 1) review.ToggleInspected(index - 1);
+                        ShowDrops();
+                    }, 2);
+                    return;
+                }
                 var options = new List<string> { text.Cancel, text.Destroy + " -> " + ForgeMaterials.Yield(record.Rarity) };
                 if (record.Set != GearSet.None) options.Add(GearSets.Text.Name(record.Set));
                 var actions = options.Count;

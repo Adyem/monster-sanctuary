@@ -46,9 +46,21 @@ internal readonly struct ForgeMaterials
     }
 }
 
-internal static class GearForge
+internal static partial class GearForge
 {
     internal static ForgeMaterials Balance { get; private set; }
+    internal static ForgeMaterials FarmYield(IEnumerable<Monster>? residents)
+    {
+        if (!Postgame || residents == null) return default;
+        var helpers = residents.Where(m => m != null).Distinct().Take(3).Count();
+        return new ForgeMaterials(helpers, helpers == 3 ? 1 : 0);
+    }
+
+    internal static void CollectFarm(IEnumerable<Monster>? residents)
+    {
+        var supplies = FarmYield(residents);
+        if (supplies.Scrap > 0 && Balance.CanReceive(supplies)) Balance += supplies;
+    }
     private static readonly List<LegendaryEffect> Powers = new();
     internal static IEnumerable<LegendaryEffect> Available => Powers.Distinct().OrderBy(p => p);
     internal static Dictionary<LegendaryEffect, int> StoredCounts() =>
@@ -60,6 +72,7 @@ internal static class GearForge
     {
         Balance = default;
         Powers.Clear();
+        Stock.Clear();
     }
 
     internal static string Serialize() =>
@@ -86,7 +99,7 @@ internal static class GearForge
         GearRegistry.TryGetRecord(item, out record) && RandomizedModeState.Active &&
         GearRegistry.TryGetRuntimeEquipment(record.Id) == item;
 
-    private static HashSet<int> Protected(PlayerController player, bool teams)
+    internal static HashSet<int> Protected(PlayerController player, bool teams)
     {
         var ids = new HashSet<int>();
         void Include(IEnumerable<Equipment>? gear)
@@ -95,7 +108,10 @@ internal static class GearForge
             foreach (var item in gear)
                 if (item != null) ids.Add(item.ID);
         }
-        foreach (var monster in player.Monsters.AllMonster.Concat(player.Monsters.Permadead))
+        // AllMonster rebuilds a shared list, which can invalidate a caller
+        // enumerating the roster while a saved team is being restored.
+        var roster = player.Monsters;
+        foreach (var monster in roster.Active.Concat(roster.Inactive).Concat(roster.FarmMonsters).Concat(roster.Permadead))
             Include(monster?.Equipment?.Equipment);
         if (teams)
             foreach (var team in player.MonsterTeams.MonsterTeams)
@@ -106,12 +122,14 @@ internal static class GearForge
 
     // Work on a snapshot. A confirmation may be stale if a menu reopened,
     // a favourite changed or the player loaded another save.
-    internal static List<Equipment> Eligible(GearRarity through)
+    internal static List<Equipment> Eligible(GearRarity through, bool forStorage = false)
     {
         var player = PlayerController.Instance;
         var items = new List<Equipment>();
         if (!RandomizedModeState.Active || player == null) return items;
         var excluded = Protected(player, true);
+        if (!forStorage && GearInventory.Pinned is Equipment pinned) excluded.Add(pinned.ID);
+        foreach (var build in GearLoadout.Saved) excluded.UnionWith(build.Ids);
         var inventory = player.Inventory;
         // Native RemoveItem stops at the first matching entry. A generated
         // ID appearing twice is ambiguous even if both quantities read one.
@@ -125,7 +143,7 @@ internal static class GearForge
                 if ((gear.Type == Equipment.EquipmentType.Weapon) != weapons ||
                     entry.Variation != 0 || entry.Quantity != 1 ||
                     !Current(gear, out var record) || record.Rarity > through ||
-                    record.Locked || record.Favourite || gear.IsRelic) continue;
+                    record.Stashed || (!forStorage && (record.Locked || record.Favourite || record.Gem.HasValue)) || gear.IsRelic) continue;
                 items.Add(gear);
             }
         }
@@ -155,20 +173,44 @@ internal static class GearForge
                 record.LegendaryEffect == LegendaryEffect.None) return false;
             power = record.LegendaryEffect;
         }
-        else if (!Balance.CanReceive(Returns(selection))) return false;
-        var inventory = PlayerController.Instance.Inventory;
-        foreach (var item in selection)
-        {
-            var original = Record(item);
-            var gain = extract ? Balance : Balance + ForgeMaterials.Yield(original.Rarity);
-            inventory.RemoveItem(item, 1, 0);
-            if (inventory.GetItemQuantity(item, 0) != 0) return false;
-            if (GearInventory.Pinned == item) GearInventory.Pinned = null;
-            Balance = gain;
-            GearJournal.Current.Record(original);
-            if (extract) Powers.Add(power);
-        }
+        var payout = extract ? default : Returns(selection);
+        if (!Balance.CanReceive(payout)) return false;
+        var records = selection.Select(Record).ToArray();
+        if (!ConsumeDonors(selection)) return false;
+        Balance += payout;
+        foreach (var record in records) GearJournal.Current.Record(record);
+        if (extract) Powers.Add(power);
         return true;
+    }
+
+    // Call only after validating the exact selection and payout. A zero
+    // quantity alone is not proof of removal: an interrupted operation can
+    // leave a zero-count row, or remove a different piece from the bag.
+    private static bool ConsumeDonors(IReadOnlyList<Equipment> selection)
+    {
+        var inventory = PlayerController.Instance.Inventory;
+        // RemoveItem can mutate the row before removing it. Restore both
+        // lists and quantities if any later removal in this batch fails.
+        if (inventory.Weapons.Concat(inventory.Accessories).Any(row => row == null)) return false;
+        var before = new EquipmentBagSnapshot(inventory);
+        try
+        {
+            foreach (var item in selection)
+            {
+                inventory.RemoveItem(item, 1, 0);
+                if (inventory.GetItemQuantity(item, 0) != 0)
+                    throw new InvalidOperationException("Equipment still in bag");
+            }
+            if (!before.Removed(selection))
+                throw new InvalidOperationException("Unexpected inventory change");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            before.Restore();
+            Plugin.ModLog.LogWarning("Forge removal rolled back: " + ex.Message);
+            return false;
+        }
     }
 
     private static GearRecord Record(Equipment item) => GearRegistry.TryGetRecord(item, out var record)

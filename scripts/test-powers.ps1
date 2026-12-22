@@ -40,3 +40,21 @@ foreach ($language in 'English','French','Spanish','German','Italian','Portugues
     }
 }
 Write-Output "Passed $checks localized power label, tooltip, bonus and fallback checks."
+$restore = $assembly.GetType('MonsterSanctuaryMod.TeamGear',$true).GetMethod('RestoresPower',[Reflection.BindingFlags]'Static,NonPublic')
+$ranks = $assembly.GetType('MonsterSanctuaryMod.GearRarity',$true)
+$tests = 0
+foreach ($requested in [Enum]::GetValues($powers)) {
+    foreach ($offered in [Enum]::GetValues($powers)) {
+        foreach ($rank in [Enum]::GetValues($ranks)) {
+            foreach ($active in $false,$true) {
+                $expected = $rank.ToString() -eq 'Legendary' -and !$active -and
+                    $requested.ToString() -ne 'None' -and $requested -eq $offered
+                if ($restore.Invoke($null,@($requested,$offered,$rank,$active)) -ne $expected) {
+                    throw "Team power match failed: $requested / $offered / $rank / active=$active"
+                }
+                $tests++
+            }
+        }
+    }
+}
+Write-Output "Passed $tests saved-team power match checks."

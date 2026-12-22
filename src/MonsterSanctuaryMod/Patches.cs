@@ -268,6 +268,9 @@ internal static class NewGameMenuSetupPatch
         {
             if (SaveFileReadPatch.CarryingGear)
             {
+                VendorStock.Restock();
+                GearJournal.Current.KeeperWins = 0;
+                RandomizedModeState.PendingLoadedMode = false;
                 GearRegistry.RefreshLoadedEquipment();
                 SaveFileReadPatch.CarryingGear = false;
             }
@@ -374,6 +377,7 @@ internal static class SaveFileReadPatch
             {
                 throw new InvalidOperationException("Save and generated equipment do not match.");
             }
+            if (RestoreOriginals) RestoreVanillaBag(data);
             Paths.Add(data, path);
             saves[slot] = data;
             CarryingGear = plus && !RestoreOriginals;
@@ -394,6 +398,37 @@ internal static class SaveFileReadPatch
             Resolving = false;
             RestoreOriginals = false;
         }
+    }
+
+    // The stash exists only in the sidecar. Fold it into this fresh NG+
+    // copy, since native quantity checks read only the first matching stack.
+    private static void RestoreVanillaBag(SaveGameData data)
+    {
+        var bag = new List<InventoryItem>();
+        var stacks = new Dictionary<(int, int), InventoryItem>();
+        void Add(InventoryItem row)
+        {
+            if (row.Item is Equipment item)
+            {
+                var key = (item.ID, row.Variation);
+                if (stacks.TryGetValue(key, out var existing))
+                {
+                    existing.Quantity = checked(existing.Quantity + row.Quantity);
+                    return;
+                }
+                stacks.Add(key, row);
+            }
+            bag.Add(row);
+        }
+        foreach (var row in data.Inventory) Add(row);
+        foreach (var stored in GearRegistry.Stash.OrderBy(item => item.Id))
+        {
+            var original = GearRegistry.GetOriginal(stored.Id);
+            if (original == null || original.IsRelic || GearRegistry.IsGeneratedId(original.ID))
+                throw new InvalidOperationException("Cannot restore stashed equipment.");
+            Add(new InventoryItem { Item = original, Quantity = 1 });
+        }
+        data.Inventory = bag;
     }
 }
 
@@ -420,6 +455,19 @@ internal static class PlusSavePatch
         if (SaveFileReadPatch.RestoreSelection(___saveData, ___newGamePlusOriginalSlot, true)) return true;
         ___MenuList.SetLocked(false);
         return false;
+    }
+}
+
+[HarmonyPatch(typeof(SaveGameMenu), "SetupNGPlusSavegame", new Type[] { })]
+internal static class PlusRosterPatch
+{
+    // SetupSettings can activate new Echo restrictions, but NG+ still has
+    // to rebuild skills and equipment before evaluating the final roster.
+    internal static void Postfix()
+    {
+        if (!RandomizedModeState.Active) return;
+        UpgradeInteraction.ReturnIncompatible();
+        GearGuide.RecordOwned();
     }
 }
 
@@ -529,10 +577,17 @@ internal static class InventoryAddItemPatch
             item is not Equipment gear || __instance != PlayerController.Instance?.Inventory ||
             !GearRegistry.TryGetRecord(gear, out var record) ||
             __instance.GetItemQuantity(item, variation) <= 0) return;
+        if (VendorCheckout.Current?.Pending(gear) == true) return;
+        Delivered(record);
+    }
+
+    private static void Delivered(GearRecord record)
+    {
         GearJournal.Current.Record(record);
         if (!record.AwaitingDelivery) return;
         record.AwaitingDelivery = false;
         if (LootFilter.Current?.Matches(record) == true) record.Favourite = true;
+        DropNotices.Enqueue(record);
     }
 
     private static bool Prefix(
@@ -551,6 +606,9 @@ internal static class InventoryAddItemPatch
             return true;
         }
 
+        if (ContainerReward.Deliver(__instance, equipment, quantity, variation)) return false;
+        if (ArmyRewards.Deliver(__instance, equipment, quantity, variation)) return false;
+
         var source = RandomizedModeState.VendorPurchaseInProgress
             ? GearSource.Vendor
             : GearSource.Unknown;
@@ -568,14 +626,15 @@ internal static class InventoryAddItemPatch
                     source == GearSource.Unknown &&
                     PendingGearTransfers.TryTakeInventoryGrant(equipment, out prepared);
                 var generated = popupAlreadyDisplayed ? prepared :
-                    source == GearSource.Vendor ? VendorStock.Copy(VendorStock.Quote!) :
+                    source == GearSource.Vendor ? VendorCheckout.Current!.Prepare(__instance, equipment, quantity, variation) :
                     GearGenerator.Generate(equipment, level, source);
                 __instance.AddItem(generated, 1, variation);
                 if (RandomizedModeState.VendorPurchaseInProgress &&
                     GearRegistry.TryGetRecord(generated, out var record))
                 {
                     // TradePopup.Close rebuilds the menu before the purchase postfix runs.
-                    VendorStock.Complete(UIController.Instance.TradeMenu.CurrentTrader, equipment, VendorStock.Quote!);
+                    VendorCheckout.Current!.Commit(generated);
+                    Delivered(record);
                     RandomizedModeState.VendorReveals.Add(
                         $"{GearRegistry.GetDisplayName(generated, record)}   /   {GearRegistry.TooltipHeader(record)}");
                 }
@@ -599,7 +658,7 @@ internal static class InventoryAddItemPatch
 [HarmonyPatch(typeof(PopupController), nameof(PopupController.ShowReceiveItem))]
 internal static class ReceiveItemPopupPatch
 {
-    private static void Prefix(ref BaseItem item)
+    private static void Prefix(ref BaseItem item, int quantity, PopupController.PopupDelegate confirmDelegate)
     {
         if (!RandomizedModeState.Active ||
             item is not Equipment equipment ||
@@ -609,7 +668,8 @@ internal static class ReceiveItemPopupPatch
             return;
         }
 
-        if (PendingGearTransfers.TryTakePopupReveal(equipment, out var generated))
+        if (ContainerReward.Reveal(equipment, quantity, confirmDelegate?.Target, out var generated) ||
+            PendingGearTransfers.TryTakePopupReveal(equipment, out generated))
         {
             item = generated;
             return;
@@ -720,24 +780,6 @@ internal static class CombatRewardPatch
     }
 }
 
-[HarmonyPatch(typeof(Chest), "GrantItemReward")]
-internal static class ChestRewardPatch
-{
-    private static void Prefix(ref BaseItem itemComponent)
-    {
-        if (RandomizedModeState.Active &&
-            itemComponent is Equipment equipment &&
-            !equipment.IsRelic &&
-            !GearRegistry.IsGenerated(equipment))
-        {
-            itemComponent = GearGenerator.Generate(
-                equipment,
-                GearGenerator.GetWorldItemLevel(),
-                GearSource.Chest);
-        }
-    }
-}
-
 [HarmonyPatch(typeof(TradeMenu), "OnShowDisplayable")]
 internal static class TradeMenuDisplayPatch
 {
@@ -783,6 +825,13 @@ internal static class TradeMenuDisplayPatch
 [HarmonyPatch(typeof(TradeMenu), "OnItemHovered")]
 internal static class TradeMenuHoverPatch
 {
+    private static void Postfix(TradeMenu __instance, MenuListItem menuItem, bool ___sell)
+    {
+        if (RandomizedModeState.Active && ___sell && menuItem?.Displayable is InventoryItem entry &&
+            entry.Item is Equipment gear && GearRegistry.IsGenerated(gear))
+            GearFooterPatch.AppendShopInfo(__instance.ItemTooltip, "", gear, ShopInspection.Hint(false, true));
+    }
+
     private static bool Prefix(TradeMenu __instance, MenuListItem menuItem, bool ___sell)
     {
         if (RandomizedModeState.Active && menuItem == null)
@@ -818,18 +867,25 @@ internal static class TradePopupPurchasePatch
 {
     private static bool Prefix(
         TradePopup __instance,
+        out bool __state,
         MenuListItem menuItem,
         bool ___Sell,
         int ___Quantity,
         int ___maxQuantity,
         BaseItem ___Item)
     {
+        __state = false;
+        if (VendorCheckout.Current != null) return false;
         if (___Sell && menuItem == __instance.ConfirmItem &&
             (VendorSale.Pending || (RandomizedModeState.Active &&
-                (___Item == null || (___Item is Equipment sold && GearRegistry.IsGeneratedId(sold.ID))))) &&
-            !VendorSale.Take(__instance, ___Item, ___Quantity, ___maxQuantity))
+                (___Item == null || (___Item is Equipment sold && GearRegistry.IsGeneratedId(sold.ID))))))
         {
+            var completed = VendorSale.Take(__instance, ___Item, ___Quantity, ___maxQuantity) &&
+                ___Item is Equipment gear && VendorSale.Settle(PlayerController.Instance,
+                    new[] { gear }, VendorSale.Payout(gear));
             if (__instance.MenuList.IsOpen) __instance.Close();
+            if (completed && SFXController.Instance != null)
+                SFXController.Instance.PlaySFX(SFXController.Instance.SFXBuySell, .7f, 1f);
             return false;
         }
         var buyingGear = RandomizedModeState.Active &&
@@ -841,11 +897,13 @@ internal static class TradePopupPurchasePatch
         if (menuItem == __instance.ConfirmItem && (buyingGear || VendorStock.PurchasePending) &&
             (!buyingGear || ___Item == null || ___maxQuantity != 1 || ___Quantity != 1 ||
              !VendorStock.TakePurchase(__instance, ___Item) ||
-             !GearPrices.CanBuy(UIController.Instance.TradeMenu, ___Item, ___Quantity)))
+             !GearPrices.CanBuy(UIController.Instance.TradeMenu, ___Item, ___Quantity) ||
+             !VendorCheckout.Begin(UIController.Instance.TradeMenu, (Equipment)___Item)))
         {
             if (__instance.MenuList.IsOpen) __instance.Close();
             return false;
         }
+        __state = true;
         RandomizedModeState.VendorPurchaseInProgress = buyingGear;
         if (buyingGear)
         {
@@ -854,9 +912,9 @@ internal static class TradePopupPurchasePatch
         return true;
     }
 
-    private static void Postfix()
+    private static void Postfix(bool __state)
     {
-        if (!RandomizedModeState.VendorPurchaseInProgress)
+        if (!__state || !RandomizedModeState.VendorPurchaseInProgress)
         {
             return;
         }
@@ -876,10 +934,18 @@ internal static class TradePopupPurchasePatch
         GearMessage.Show(UIController.Instance.TradeMenu.MenuList, GearText.Current.Reveal, message);
     }
 
-    private static Exception? Finalizer(Exception? __exception)
+    private static Exception? Finalizer(TradePopup __instance, bool __state, Exception? __exception)
     {
+        if (!__state) return __exception;
         RandomizedModeState.VendorPurchaseInProgress = false;
         VendorStock.ClearPurchase();
+        if (VendorCheckout.Finish())
+        {
+            if (__instance.MenuList.IsOpen) __instance.Close();
+            Plugin.ModLog.LogWarning("Vendor payment rolled back: " + (__exception?.Message ?? "missing delivery"));
+            GearMessage.Show(UIController.Instance.TradeMenu.MenuList, GearText.Current.Mode, ForgeText.Current.Failed);
+            return null;
+        }
         return __exception;
     }
 }
@@ -1233,11 +1299,13 @@ internal static class LegendaryTokenRewardPatch
     private static void Prefix(List<InventoryItem> commonItems, List<InventoryItem> rareItems,
         ref PopupController.PopupDelegate confirmDelegate)
     {
+        ArmyRewards.Show(commonItems);
         WildHunts.Show(rareItems);
         PrizeDrops.Show(rareItems);
         LegendaryTokenDrops.TryAddReward(rareItems);
-        if (BattleSalvage.Enabled && RandomizedModeState.Active && confirmDelegate?.Target is ResultScreen &&
-            CombatController.Instance?.CurrentEncounter?.IsOnlineBattle == false)
+        if ((BattleSalvage.Enabled || BattleSalvage.Batch) && RandomizedModeState.Active &&
+            confirmDelegate?.Target is ResultScreen && CombatController.Instance is { WonCombat: true, RetreatedCombat: false } combat &&
+            combat.CurrentEncounter?.IsOnlineBattle == false)
             confirmDelegate = BattleSalvage.Wrap(commonItems, rareItems, confirmDelegate);
     }
 }

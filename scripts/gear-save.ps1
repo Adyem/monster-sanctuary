@@ -88,6 +88,48 @@ function Find-Gear([string[]]$paths) {
         }
         if (!$lines.Length) { continue }
         $header = $lines[0]
+        if ($header.StartsWith('RGM15|')) {
+            $fields = $header.Split('|')
+            if ($fields.Length -ne 17) { continue }
+            $stock = @{}
+            $valid = $true
+            if ($fields[16]) {
+                foreach ($token in $fields[16].Split(',')) {
+                    if ($token -cnotmatch '^(-[345789]|[3-9]|10|1[3457]|2[0-4]):([1-9][0-9]{0,9})$' -or
+                        [long]$Matches[2] -gt [int]::MaxValue -or $stock.ContainsKey($Matches[1])) { $valid = $false; break }
+                    $stock[$Matches[1]] = $true
+                }
+            }
+            if (!$valid) { continue }
+            $header = 'RGM14|' + ($fields[1..15] -join '|')
+        }
+        if ($header.StartsWith('RGM14|')) {
+            $fields = $header.Split('|')
+            if ($fields.Length -ne 16 -or $fields[15].Length -gt 2400) { continue }
+            if ($fields[15]) {
+                $builds = $fields[15].Split(';')
+                if ($builds.Length -gt 12) { continue }
+                $bad = $false
+                $names = @{}
+                foreach ($entry in $builds) {
+                    if ($entry -cnotmatch '^([A-Za-z0-9+/]+={0,2}):([0-9]{1,10}(,[0-9]{1,10}){5})$') { $bad = $true; break }
+                    try { $name = [Text.UTF8Encoding]::new($false,$true).GetString([Convert]::FromBase64String($Matches[1])) }
+                    catch { $bad = $true; break }
+                    $ids = @($Matches[2].Split(',') | Where-Object { $_ -ne '0' })
+                    if (!$name -or $name.Trim() -ne $name -or $name.Length -gt 24 -or $name -match '\p{Cc}' -or
+                        $names.ContainsKey($name) -or !$ids.Count -or ($ids | Where-Object { [long]$_ -lt 1600000000 -or [long]$_ -ge 2147483647 }) -or
+                        @($ids | Select-Object -Unique).Count -ne $ids.Count) { $bad = $true; break }
+                    $names[$name] = $true
+                }
+                if ($bad) { continue }
+            }
+            $header = 'RGM13|' + ($fields[1..14] -join '|')
+        }
+        if ($header.StartsWith('RGM13|') -or $header.StartsWith('RGM12|')) {
+            $fields = $header.Split('|')
+            if ($fields.Length -ne 15 -or $fields[14] -cnotmatch '^([0-9]|1[0-5])$') { continue }
+            $header = 'RGM11|' + ($fields[1..13] -join '|')
+        }
         if ($header.StartsWith('RGM11|')) {
             $fields = $header.Split('|')
             if ($fields.Length -ne 14 -or $fields[12] -cnotmatch '^[0-9]$' -or

@@ -15,7 +15,7 @@ internal static class GearFamilies
         ["RestoringWand"] = new[] { Magic, HealingEffect, ManaRegeneration },
         ["HexingRod"] = new[] { Magic, DamageOverTime },
         ["Scepter"] = new[] { Magic, ShieldEffect },
-        ["Tome"] = new[] { HybridOffense, DamageOverTime },
+        ["Tome"] = new[] { Mana, ManaRegeneration },
         ["Bow"] = new[] { Attack, CritChance, CritDamage },
         ["Katana"] = new[] { Attack, CritDamage },
         ["MoonSword"] = new[] { HybridOffense, CritDamage },
@@ -43,6 +43,10 @@ internal static class GearFamilies
         ["BloodVessel"] = new[] { HealthPercent, HealingEffect }
     };
 
+    internal static bool ValidPreferences(string family, bool weapon) =>
+        !Profiles.TryGetValue(family, out var preferred) ||
+        Array.TrueForAll(preferred, stat => GearGenerator.IsAllowedForEquipment(stat, weapon));
+
     internal static GearAffix Inherent(string family, bool weapon) => family switch
     {
         "Staff" or "RestoringWand" or "Harp" or "SustainRing" => ManaRegeneration,
@@ -55,17 +59,65 @@ internal static class GearFamilies
         _ => weapon ? CritDamage : Health
     };
 
+    private static int Weight(GearAffix stat, GearAffix[]? preferred, GearAffix? preference) =>
+        (preferred != null && Array.IndexOf(preferred, stat) >= 0 ? 3 : 1) + (stat == preference ? 4 : 0);
+
+    internal static double OffenseChance(string family, GearAffix? preference, GearAffix stat)
+    {
+        Profiles.TryGetValue(family, out var preferred);
+        int Tickets(GearAffix value) => Weight(value, preferred, preference);
+        return (double)Tickets(stat) / (Tickets(Attack) + Tickets(Magic) + Tickets(HybridOffense));
+    }
+
+    // Probability of a particular random roll, excluding the fixed family trait.
+    // Other stats of the same weight are interchangeable after a miss.
+    internal static double ModifierChance(string family, bool weapon, GearAffix? preference,
+        GearAffix target, GearRarity rarity)
+    {
+        if (!GearGenerator.IsAllowedForEquipment(target, weapon)) return 0;
+        if (GearGenerator.IsOffensiveAffix(target)) return OffenseChance(family, preference, target);
+        var draws = GearBalance.GetAffixCount(rarity) - (weapon ? 1 : 0);
+        if (draws <= 0) return 0;
+        Profiles.TryGetValue(family, out var preferred);
+        var weight = Weight(target, preferred, preference);
+        var total = weight;
+        var counts = new Dictionary<int, int>();
+        foreach (GearAffix stat in Enum.GetValues(typeof(GearAffix)))
+        {
+            if (stat == target || GearGenerator.IsOffensiveAffix(stat) ||
+                !GearGenerator.IsAllowedForEquipment(stat, weapon)) continue;
+            var other = Weight(stat, preferred, preference);
+            total += other;
+            counts.TryGetValue(other, out var count);
+            counts[other] = count + 1;
+        }
+        var weights = new List<int>(counts.Keys);
+        double Hit(int remaining, int tickets)
+        {
+            var chance = (double)weight / tickets;
+            if (remaining == 1) return chance;
+            foreach (var other in weights)
+            {
+                var count = counts[other];
+                if (count == 0) continue;
+                counts[other]--;
+                chance += (double)(count * other) / tickets * Hit(remaining - 1, tickets - other);
+                counts[other]++;
+            }
+            return chance;
+        }
+        return Hit(draws, total);
+    }
+
     internal static GearAffix Pick(List<GearAffix> pool, string? family, Random random, GearAffix? preference = null)
     {
         Profiles.TryGetValue(family ?? "", out var preferred);
-        int Weight(GearAffix stat) => (preferred != null && Array.IndexOf(preferred, stat) >= 0 ? 3 : 1)
-            + (stat == preference ? 4 : 0);
         var total = 0;
-        foreach (var stat in pool) total += Weight(stat);
+        foreach (var stat in pool) total += Weight(stat, preferred, preference);
         var ticket = random.Next(total);
         foreach (var stat in pool)
         {
-            ticket -= Weight(stat);
+            ticket -= Weight(stat, preferred, preference);
             if (ticket < 0) return stat;
         }
         throw new InvalidOperationException("No eligible gear modifier.");

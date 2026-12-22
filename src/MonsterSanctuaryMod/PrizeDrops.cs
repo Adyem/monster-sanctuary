@@ -16,6 +16,38 @@ internal static class PrizeDrops
     internal static void BeginCombat() => _championPaid = false;
     internal static void BeginArena() => _arenaPaid = false;
 
+    // Story duels go directly to ExpScreen. Do not start a second popup
+    // while the encounter script is about to resume.
+    [HarmonyPatch(typeof(CombatController), nameof(CombatController.OnEndCombatFinished))]
+    internal static class KeeperPatch
+    {
+        private static void Prefix(CombatController __instance)
+        {
+            try { PayKeeper(__instance); }
+            catch (Exception error) { Plugin.ModLog.LogError($"Keeper bonus unavailable: {error}"); }
+        }
+    }
+
+    internal static Equipment? PayKeeper(CombatController combat)
+    {
+        if (!RandomizedModeState.Active || !combat.WonCombat || combat.RetreatedCombat ||
+            combat.CurrentEncounter?.EncounterType != EEncounterType.KeeperBattle) return null;
+        var inventory = PlayerController.Instance?.Inventory;
+        var journal = GearJournal.Current;
+        var rank = GearProgression.Current;
+        var bit = 1 << ((int)rank - 1);
+        if (inventory == null || (journal.KeeperWins & bit) != 0) return null;
+        var item = GearGenerator.GeneratePrize(GearGenerator.GetCombatItemLevel(combat), rank, false, keeper: true);
+        if (item == null) return null;
+        journal.KeeperWins |= bit;
+        try { inventory.AddItem(item, 1, 0); }
+        finally
+        {
+            if (inventory.GetItemQuantity(item, 0) == 0) journal.KeeperWins &= ~bit;
+        }
+        return (journal.KeeperWins & bit) != 0 ? item : null;
+    }
+
     internal const int FiveStarChance = 25;
     internal const int ArenaChance = 30;
 

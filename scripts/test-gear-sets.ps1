@@ -30,6 +30,19 @@ if ($region.Invoke($null, @('BlueCave_West1')).ToString() -ne 'FrozenGuardian' -
     $region.Invoke($null, @('BlueCavesAnnex_Test')).ToString() -ne 'None') { throw 'Incorrect region alias or prefix' }
 Write-Output 'Guide and drop regions match: 13 areas, scene suffixes, alias and unknown scene.'
 $selectSet = $sets.GetMethod('Select', $flags)
+$notice = $sets.GetMethod('NoticeTier', $flags)
+foreach ($prior in [Enum]::GetValues($setType)) {
+    foreach ($next in [Enum]::GetValues($setType)) {
+        foreach ($count in 0..6) {
+            $expected = if ($prior -eq $next) { 0 } elseif ([int]$prior) { -1 }
+                elseif ($count -in 1,2,3) { $count + 1 } else { 0 }
+            if ($notice.Invoke($null, @($prior,$next,[int]$count)) -ne $expected) {
+                throw "Incorrect notice: $prior -> $next with $count pieces"
+            }
+        }
+    }
+}
+Write-Output 'Passed 175 set notice transitions.'
 $ranks = $assembly.GetType('MonsterSanctuaryMod.GearRarity', $true)
 $sources = $assembly.GetType('MonsterSanctuaryMod.GearSource', $true)
 $cases = 0
@@ -46,7 +59,7 @@ foreach ($key in @('EternalFlame','FrozenGuardian','BlightedKing','Dawnkeeper','
             $total = if ($source.ToString() -eq 'Migration') { 0 } else { 36 * [int]$rank }
             foreach ($set in [Enum]::GetValues($setType)) {
                 $expected = if (!$set) { 360 - $total }
-                    elseif ($key -eq 'None' -or $source.ToString() -eq 'Vendor') { $total / 4 }
+                    elseif ($key -eq 'None' -or $source.ToString() -in 'Vendor','RewardBox') { $total / 4 }
                     elseif ($set.ToString() -eq $key) { 2 * $total / 3 }
                     else { $total / 9 }
                 if ($counts[[int]$set] -ne $expected) { throw "Wrong $set rate: $rank $source $scene" }
@@ -60,6 +73,7 @@ $instance = [Reflection.BindingFlags]'Instance,NonPublic'
 $progress = $type.GetMethod('Progress', $instance)
 $bonuses = $type.GetMethod('Bonuses', $instance)
 $bonus = $type.GetMethod('Bonus', $instance)
+$changes = $type.GetMethod('TierChanges', $instance)
 $nameOf = $type.GetMethod('Name', $instance)
 $english = $lookup.Invoke($null, @('English'))
 $effects = @{
@@ -118,6 +132,17 @@ foreach ($language in $languages) {
         $title = $nameOf.Invoke($catalog, @($set))
         if (!$title -or $title -in $names) { throw "Invalid $language set name: $title" }
         $names += $title
+        foreach ($from in 0..6) {
+            foreach ($to in 0..6) {
+                $actual = $changes.Invoke($catalog, @($set, [int]$from, [int]$to))
+                $expected = foreach ($tier in 2..4) {
+                    if (($from -ge $tier) -eq ($to -ge $tier)) { continue }
+                    $prefix = if ($from -lt $to) { $labels.Gain } else { $labels.Lose }
+                    "$prefix ($tier): $($bonus.Invoke($catalog, @($set, [int]$tier)))"
+                }
+                if ($actual -cne (@($expected) -join "`n")) { throw "Loadout delta: $language $key $from -> $to" }
+            }
+        }
         $summary = $bonuses.Invoke($catalog, @($set))
         foreach ($tier in 2..4) {
             $effect = $bonus.Invoke($catalog, @($set, [int]$tier))
@@ -138,6 +163,7 @@ foreach ($language in $languages) {
     }
 }
 Write-Output 'Set guide checks passed: 9 languages, 108 bonuses, 540 activation and next-tier cases.'
+Write-Output 'Loadouts passed: 1764 localized set transitions including extra slots.'
 
 $loot = $assembly.GetType('MonsterSanctuaryMod.LootFilter', $true)
 $gear = $assembly.GetType('MonsterSanctuaryMod.GearRecord', $true)
@@ -301,3 +327,399 @@ foreach ($tier in 0..3) {
     }
 }
 Write-Output 'Champion focus passed: 300 IDs, all 900 weighted tickets, uniform fallback and seed alignment.'
+
+# Run the same secondary scoring method as saved-team restoration.
+$goal = [Activator]::CreateInstance($gear, $true)
+$spare = [Activator]::CreateInstance($gear, $true)
+$quality = $gear.GetMethod('MatchingQuality', $instance)
+$role = [Activator]::CreateInstance($quality.GetParameters()[1].ParameterType)
+$health = [Enum]::Parse($affix, 'Health')
+$mana = [Enum]::Parse($affix, 'Mana')
+$flat = [Enum]::Parse($affix, 'DamageReduction')
+$resist = [Enum]::Parse($affix, 'DebuffResistance')
+$wanted = $gear.GetField('Affixes', $instance).GetValue($goal)
+$rolled = $gear.GetField('Affixes', $instance).GetValue($spare)
+$strength = $gear.GetField('RollBasisPoints', $instance).GetValue($spare)
+function Check-Quality([int]$expected, [bool]$immune = $false) {
+    $actual = $quality.Invoke($spare, @($goal, $role, $immune))
+    if ($expected -ne $actual) { throw "Team spare: expected $expected, found $actual" }
+}
+$wanted.Add($health)
+$rolled.Add($health)
+$strength.Add(10000)
+foreach ($value in 8500,10000,11500) {
+    $strength[0] = $value
+    Check-Quality ($value * 10)
+}
+$gear.GetField('Implicit', $instance).SetValue($spare, $mana)
+Check-Quality 103500
+$gear.GetField('Enchant', $instance).SetValue($spare, $resist)
+Check-Quality 103500
+$null = $role.Add($mana)
+Check-Quality 113500
+$wanted.Add($resist)
+Check-Quality 123500
+Check-Quality 113500 $true
+$wanted.Add($flat)
+$rolled.Insert(0, $flat)
+$strength.Insert(0, 8500)
+Check-Quality 223500
+$strength[0] = 11500
+Check-Quality 223500
+Write-Output 'Team quality passed: rolls, role, inherent budget, enchant, immunity and flat reduction.'
+
+$hasModifier = $gear.GetMethod('HasModifier', $instance)
+$filterItem = [Activator]::CreateInstance($gear, $true)
+$randomStats = $gear.GetField('Affixes', $instance).GetValue($filterItem)
+$randomStats.Add($health)
+foreach ($mask in 0..7) {
+    foreach ($field in 'Implicit','Gem','Enchant') {
+        $bit = @{Implicit=1;Gem=2;Enchant=4}[$field]
+        $value = if ($mask -band $bit) { $mana } else { $null }
+        $gear.GetField($field, $instance).SetValue($filterItem, $value)
+    }
+    if (!$hasModifier.Invoke($filterItem, @($health)) -or
+        $hasModifier.Invoke($filterItem, @($mana)) -ne ($mask -ne 0) -or
+        $hasModifier.Invoke($filterItem, @($resist)) -or $randomStats.Count -ne 1) {
+        throw "Modifier search mismatch for source mask $mask"
+    }
+}
+Write-Output 'Inventory modifier search passed: all eight combinations of inherent, gem and enchant sources.'
+
+$power = $assembly.GetType('MonsterSanctuaryMod.GearBalance', $true).GetMethod('WeaponPower', $flags)
+$anchors = @{1=25;8=60;16=95;24=135;32=190;42=300}
+$previousPower = 0
+foreach ($level in 1..42) {
+    $currentPower = $power.Invoke($null, @($level))
+    if ($currentPower -le $previousPower -or ($level -gt 1 -and ($currentPower - $previousPower) -gt 11) -or
+        ($anchors.ContainsKey($level) -and $currentPower -ne $anchors[$level])) { throw "Weapon curve at $level" }
+    $previousPower = $currentPower
+}
+if ($power.Invoke($null,@(0)) -ne 25 -or $power.Invoke($null,@(43)) -ne 300) { throw 'Weapon curve bounds' }
+Write-Output 'Weapon progression passed: six anchors, 42 levels and both clamp boundaries.'
+
+$general = [Enum]::Parse($affix, 'GeneralDamage')
+$rolled.Add($general)
+$strength.Add(11500)
+Check-Quality 223500
+$null = $role.Add($general)
+Check-Quality 338500
+$wanted.Add($general)
+Check-Quality 338500
+$strength[2] = 8500
+Check-Quality 308500
+Write-Output 'General Damage tie-break passed: role preference, roll scaling and no duplicate credit.'
+$generator = $assembly.GetType('MonsterSanctuaryMod.GearGenerator', $true)
+$allowed = $generator.GetMethod('IsAllowedForEquipment', $flags)
+$primary = $generator.GetMethod('IsOffensiveAffix', $flags)
+if ([int]$general -ne 25 -or $primary.Invoke($null, @($general))) {
+    throw 'General Damage changed save ID or replaced a primary weapon stat'
+}
+$rollStats = $generator.GetMethod('RollAffixes', $flags)
+$magicRank = [Enum]::Parse($assembly.GetType('MonsterSanctuaryMod.GearRarity', $true), 'Magic')
+$rng = [Random]::new(640)
+foreach ($weapon in $true, $false) {
+    if (!$allowed.Invoke($null, @($general, $weapon))) { throw "General Damage unavailable: weapon=$weapon" }
+    $seen = 0
+    foreach ($attempt in 1..256) {
+        $pair = $rollStats.Invoke($null, @($weapon, $magicRank, $rng, $null, $null))
+        if ($pair.Contains($general)) {
+            $seen++
+            if ($pair.Count -ne 2 -or $pair[0] -eq $pair[1] -or $primary.Invoke($null, @($pair[0])) -ne $weapon) {
+                throw "Invalid General Damage combination: $pair"
+            }
+        }
+    }
+    if (!$seen) { throw "General Damage never generated: weapon=$weapon" }
+    foreach ($name in 'Attack','Magic','HybridOffense') {
+        if ($allowed.Invoke($null, @([Enum]::Parse($affix, $name), $weapon)) -ne $weapon) {
+            throw "Primary stat restriction changed: $name"
+        }
+    }
+}
+Write-Output 'General Damage passed: save ID, secondary slot, weapon and accessory eligibility.'
+$balance = $assembly.GetType('MonsterSanctuaryMod.GearBalance', $true)
+$change = $balance.GetMethod('NoticeChange', $flags)
+foreach ($raw in -1,0,1) {
+    foreach ($applied in -1,0,1) {
+        $expected = if ($raw -lt 0) { -1 } else { $applied }
+        if ($change.Invoke($null,@([single]$raw,[single]$applied)) -ne $expected) {
+            throw "Wrong gear hint for raw $raw and slot contribution $applied"
+        }
+    }
+}
+Write-Output 'Wearer suggestions passed: 9 raw vs applied stat changes.'
+# Use the installed managed Unity math, without initializing a scene or player.
+$unity = [Reflection.Assembly]::LoadFrom((Join-Path $root 'Monster Sanctuary_Data/Managed/UnityEngine.CoreModule.dll'))
+$round = $unity.GetType('UnityEngine.Mathf',$true).GetMethod('RoundToInt')
+$points = $balance.GetMethod('SlotPoints', $flags)
+$samples = 0
+foreach ($slot in 0..5) {
+    foreach ($critical in $false,$true) {
+        foreach ($factor in 0.5,1,1.25,1.5,2) {
+            foreach ($value in -43,-41,-3,-1,0,1,3,7,9,17,40,41,43,101) {
+                $amount = if ($critical) { [single]($value / 100.0) } else { [single]$value }
+                $scaled = $amount
+                if ($value -gt 0) { $scaled = [single]($scaled * $factor) }
+                if ($slot -eq 1) { $scaled = [single]($scaled / 2) }
+                if ($critical) { $scaled = [single]($scaled * 100) }
+                $expected = $round.Invoke($null,@($scaled))
+                $actual = $points.Invoke($null,@($amount,[single]$factor,$slot,$critical))
+                if ($actual -ne $expected) {
+                    throw "Wrong slot contribution: $amount x $factor, slot $slot, crit=$critical, $actual vs $expected"
+                }
+                $samples++
+            }
+        }
+    }
+}
+Write-Output "Passed $samples Unity slot checks for flat and critical bonuses and penalties."
+$contribution = $balance.GetMethod('SlotDamageBonus', $flags)
+$swap = $balance.GetMethod('SwapDamage', $flags)
+foreach ($slot in 0..4) {
+    $weight = if ($slot -eq 1) { 0.5 } else { 1.0 }
+    foreach ($before in -0.1,0,0.04,0.1) {
+        foreach ($after in -0.1,0,0.05,0.1) {
+            $current = [single](1.25 * (1 + $before * $weight))
+            $bonus = $contribution.Invoke($null, @([single]$after, $slot))
+            $projected = $swap.Invoke($null, @($current, $slot, [single]$before, [single]$after))
+            if ([Math]::Abs($bonus - $after * $weight) -gt 0.00001 -or
+                [Math]::Abs($projected - 1.25 * (1 + $bonus)) -gt 0.00001) {
+                throw "Incorrect damage swap: slot $slot, $before -> $after"
+            }
+        }
+    }
+}
+Write-Output 'Damage comparison passed: 80 main, offhand and accessory swaps.'
+$outfit = $balance.GetMethod('OutfitDamage', $flags)
+foreach ($mask in 0..63) {
+    $values = [single[]]@(0,0,0,0,0,0)
+    foreach ($i in 0..5) {
+        if ($mask -band (1 -shl $i)) { $values[$i] = @(0.12,0.2,0.04,-0.1,0.06,0.08)[$i] }
+    }
+    $expected = (1+$values[0])*(1+$values[1]/2)*(1+$values[2])*(1+$values[3])*(1+$values[4])*(1+$values[5])-1
+    if ([Math]::Abs($outfit.Invoke($null,(,$values)) - $expected) -gt 0.00001) {
+        throw "Loadout damage mismatch: $mask"
+    }
+}
+Write-Output 'Loadout damage passed: 64 combinations including empty slots, offhand and penalties.'
+$support = $assembly.GetType('MonsterSanctuaryMod.LoadoutStats', $true).GetMethod('SupportFactor', $flags)
+$affixType = $assembly.GetType('MonsterSanctuaryMod.GearAffix', $true)
+foreach ($name in 'HealingEffect','ShieldEffect','HealingReceived','ShieldReceived') {
+    $stat = [Enum]::Parse($affixType, $name)
+    foreach ($dawn in 0..4) {
+        foreach ($frost in 0..(5-$dawn)) {
+            foreach ($wind in $false,$true) {
+                $expected = 1.1 * 1.05 * 0.96
+                if ($name -eq 'HealingEffect' -and $dawn -ge 2) { $expected *= 1.08 }
+                if ($name -eq 'ShieldEffect' -and $frost -ge 3) { $expected *= 1.12 }
+                if ($wind -and $name.EndsWith('Effect')) { $expected *= 1.20 }
+                $actual = $support.Invoke($null, @($stat, [single[]]@(0.1,0.05,0,-0.04), $dawn, $frost, $wind))
+                if ([Math]::Abs($actual - $expected) -gt 0.00001) {
+                    throw "Support mismatch: $name dawn=$dawn frost=$frost wind=$wind"
+                }
+            }
+        }
+    }
+}
+Write-Output 'Loadout support passed: 160 outgoing and incoming scenarios.'
+$title = $assembly.GetType('MonsterSanctuaryMod.LoadoutStats', $true).GetMethod('PageTitle', $flags)
+foreach ($count in 1..26) {
+    $pages = [Math]::Ceiling($count / 5)
+    foreach ($page in 1..$pages) {
+        $expected = if ($pages -eq 1) { 'Gear' } else { "Gear ($page/$pages)" }
+        if ($title.Invoke($null, @('Gear', $count, (($page-1)*5))) -ne $expected) {
+            throw "Incorrect loadout title for $count rows on page $page"
+        }
+    }
+}
+Write-Output 'Loadout page titles passed for 1-26 rows.'
+$resource = $assembly.GetType('MonsterSanctuaryMod.LoadoutStats', $true).GetMethod('ResourceFactor', $flags)
+foreach ($name in 'HealthPercent','ManaPercent','ManaRegeneration') {
+    $stat = [Enum]::Parse($affixType, $name)
+    foreach ($frost in 0..2) {
+        foreach ($blight in 0..3) {
+            foreach ($dawn in 0..3) {
+                foreach ($unbroken in $false,$true) {
+                    $expected = 1.1 * 1.04 * 1.03
+                    if ($name -eq 'HealthPercent') {
+                        if ($unbroken) { $expected *= 1.10 }
+                        if ($frost -ge 2) { $expected *= 1.05 }
+                    } elseif ($name -eq 'ManaPercent') {
+                        if ($blight -ge 2) { $expected *= 1.06 }
+                    } else {
+                        $expected = 1.0
+                        if ($blight -ge 3) { $expected *= 1.10 }
+                        if ($dawn -ge 3) { $expected *= 1.08 }
+                    }
+                    $actual = $resource.Invoke($null, @($stat, [single[]]@(0.1,0.08,0,0.03), $frost, $blight, $dawn, $unbroken))
+                    if ([Math]::Abs($actual - $expected) -gt 0.00001) {
+                        throw "Resource mismatch: $name frost=$frost blight=$blight dawn=$dawn unbroken=$unbroken"
+                    }
+                }
+            }
+        }
+    }
+}
+Write-Output 'Loadout resources passed: 288 health, mana and regeneration scenarios.'
+$effect = $assembly.GetType('MonsterSanctuaryMod.LoadoutStats', $true).GetMethod('EffectBonus', $flags)
+foreach ($mask in 0..63) {
+    $values = [single[]]@(0,0,0,0,0,0)
+    foreach ($i in 0..5) {
+        if ($mask -band (1 -shl $i)) { $values[$i] = @(0.1,0.2,0.05,0.04,0.03,0.01)[$i] }
+    }
+    $a,$b,$c,$d,$e,$f = $values
+    $remaining = (1-$a)*(1-$c)*(1-$d)*(1-$e)*(1-$f)
+    $gain = (1+$a)*(1+$b)*(1+$c)*(1+$d)*(1+$e)*(1+$f)-1
+    $expectedByStat = @{
+        DamageReduction = 1-$remaining*(1-$b/2)
+        DodgeChance = 1-$remaining*(1-$b)
+        DebuffResistance = 1-$remaining*(1-$b)
+        CritResistance = $a+$b+$c+$d+$e+$f
+        Lifesteal = $a+$b+$c+$d+$e+$f
+        BuffEffect = $gain
+        DamageOverTime = $gain
+        FirstHitDamage = $gain
+        NonCritDamage = $gain
+    }
+    foreach ($name in $expectedByStat.Keys) {
+        $stat = [Enum]::Parse($affixType, $name)
+        $actual = $effect.Invoke($null, @($stat, $values))
+        if ([Math]::Abs($actual - $expectedByStat[$name]) -gt 0.00001) {
+            throw "Loadout effect mismatch: $name mask=$mask"
+        }
+    }
+}
+Write-Output 'Loadout effects passed: 576 combinations across nine effects.'
+$includeHybrid = $assembly.GetType('MonsterSanctuaryMod.TeamGear',$true).GetMethod('IncludeHybrid',$flags)
+$hybridStat = [Enum]::Parse($affixType,'HybridOffense')
+foreach ($attackMask in 0..3) {
+    foreach ($supportMask in 0..3) {
+        $roles = [Activator]::CreateInstance($quality.GetParameters()[1].ParameterType)
+        $scales = [Activator]::CreateInstance($quality.GetParameters()[1].ParameterType)
+        foreach ($bit in 1,2) {
+            $key = if ($bit -eq 1) { 'Attack' } else { 'Magic' }
+            if ($attackMask -band $bit) { [void]$roles.Add([Enum]::Parse($affixType,$key)) }
+            if ($supportMask -band $bit) { [void]$scales.Add([Enum]::Parse($affixType,$key)) }
+        }
+        $includeHybrid.Invoke($null,@($roles,$scales))
+        if ($roles.Contains($hybridStat) -ne ($attackMask -eq 3) -or
+            $scales.Contains($hybridStat) -ne (($attackMask -bor $supportMask) -ne $attackMask)) {
+            throw "Hybrid weapon preference mismatch: attack=$attackMask support=$supportMask"
+        }
+    }
+}
+Write-Output 'Hybrid weapon preferences passed for all 16 attack and support combinations.'
+$game = [Reflection.Assembly]::LoadFrom((Join-Path $root 'Monster Sanctuary_Data/Managed/Assembly-CSharp.dll'))
+$debuffType = $game.GetType('BuffManager+DebuffType',$true)
+$breakpoint = $assembly.GetType('MonsterSanctuaryMod.TeamGear',$true).GetMethod('Breakpoint',$flags)
+$conditions = @{ EternalFlame='Burn'; FrozenGuardian='Chill'; BlightedKing='Poison' }
+$checked = 0
+foreach ($mask in 0..7) {
+    $roles = [Activator]::CreateInstance($breakpoint.GetParameters()[2].ParameterType)
+    if ($mask -band 1) { [void]$roles.Add([Enum]::Parse($affixType,'GeneralDamage')) }
+    if ($mask -band 2) { [void]$roles.Add([Enum]::Parse($affixType,'HealingEffect')) }
+    if ($mask -band 4) { [void]$roles.Add([Enum]::Parse($affixType,'ShieldEffect')) }
+    foreach ($effect in 'None','Burn','Chill','Poison','Random','Shock','All') {
+        $known = [Activator]::CreateInstance($breakpoint.GetParameters()[3].ParameterType)
+        if ($effect -eq 'All') { $known.UnionWith([Enum]::GetValues($debuffType)) }
+        elseif ($effect -ne 'None') { [void]$known.Add([Enum]::Parse($debuffType,$effect)) }
+        foreach ($set in [Enum]::GetValues($setType)) {
+            $name = $set.ToString()
+            foreach ($priorCount in 0..4) {
+                $expected = 0
+                if ($name -ne 'None' -and $priorCount -in 1,2,3) {
+                    $expected = 18
+                    if (($priorCount -eq 1 -and $name -eq 'Dawnkeeper' -and ($mask -band 2)) -or
+                        ($priorCount -eq 2 -and $name -eq 'FrozenGuardian' -and ($mask -band 4)) -or
+                        ($priorCount -eq 3 -and $name -eq 'Dawnkeeper' -and ($mask -band 6) -eq 6) -or
+                        ($priorCount -eq 3 -and $conditions.ContainsKey($name) -and ($mask -band 1) -and
+                            $effect -in 'All',$conditions[$name])) { $expected = 26 }
+                }
+                $actual = $breakpoint.Invoke($null,@($priorCount,$set,$roles,$known))
+                if ($actual -ne $expected) { throw "Set preference: $name $priorCount $mask $effect got $actual expected $expected" }
+                $checked++
+            }
+        }
+    }
+}
+Write-Output "Saved-team set preferences passed: $checked combinations."
+$chance = $assembly.GetType('MonsterSanctuaryMod.WildHunts',$true).GetMethod('ItemChance',$flags)
+foreach ($size in 1,2,7,32,63) {
+    foreach ($preferred in 0..([Math]::Min(3,$size))) {
+        $sum = 0.0
+        foreach ($i in 1..$size) {
+            $hit = [int]($i -le $preferred)
+            $value = $chance.Invoke($null,@($size,1,$preferred,$hit))
+            $expected = if (!$preferred) { 10.0/$size } else { 2.5/$size + 7.5*$hit/$preferred }
+            if ([Math]::Abs($value-$expected) -gt 1e-9) { throw "Incorrect item odds: $size/$preferred/$i" }
+            $sum += $value
+        }
+        if ([Math]::Abs($sum-10.0) -gt 1e-9) { throw 'Item odds changed hunt rate' }
+    }
+}
+if ($chance.Invoke($null,@(0,0,0,0)) -ne 0 -or $chance.Invoke($null,@(10,3,2,2)) -ne 8.25) {
+    throw 'Incorrect empty or duplicate-name pool odds'
+}
+Write-Output 'Item hunting passed: preferred and unrestricted pools, duplicate names and total drop rate.'
+$share = $assembly.GetType('MonsterSanctuaryMod.WildHunts',$true).GetMethod('RareShare',$flags)
+$ranks = $assembly.GetType('MonsterSanctuaryMod.GearRarity',$true)
+foreach ($level in 1..42) {
+    foreach ($cap in [Enum]::GetValues($ranks)) {
+        $expected = if ([int]$cap -lt 2) { 0.0 } else { 0.06 + 0.31*($level-1)/41 }
+        if ([Math]::Abs($share.Invoke($null,@($level,$cap))-$expected) -gt 1e-6) {
+            throw "Rare+ hunt share mismatch at $level / $cap"
+        }
+    }
+}
+Write-Output 'Rare+ hunting passed: all 210 level and rarity cap combinations.'
+$modifierChance = $assembly.GetType('MonsterSanctuaryMod.GearFamilies',$true).GetMethod('ModifierChance',$flags)
+$rng = [Random]::new(6454)
+foreach ($family in 'Katana','Bracelet','Bow','Helmet') {
+    $weapon = $family -in 'Katana','Bow'
+    $targetStat = if ($weapon) { 'CritChance' } else { 'ShieldEffect' }
+    $target = [Enum]::Parse($affixType,$targetStat)
+    foreach ($rank in [Enum]::GetValues($ranks)) {
+        $sum = 0.0
+        foreach ($stat in [Enum]::GetValues($affixType)) {
+            $p = $modifierChance.Invoke($null,@($family,$weapon,$target,$stat,$rank))
+            if ($p -lt 0 -or $p -gt 1 -or (!$allowed.Invoke($null,@($stat,$weapon)) -and $p -ne 0)) {
+                throw "Impossible odds: $family / $stat / $rank"
+            }
+            $sum += $p
+        }
+        if ([Math]::Abs($sum-1-[int]$rank) -gt 1e-8) { throw "Wrong slot total: $family / $rank" }
+        $probability = $modifierChance.Invoke($null,@($family,$weapon,$target,$target,$rank))
+        $seen = 0
+        for ($i=0; $i -lt 1024; $i++) {
+            $roll = $rollStats.Invoke($null,@($weapon,$rank,$rng,$family,$target))
+            if ($roll.Contains($target)) { $seen++ }
+        }
+        if ([Math]::Abs($seen/1024.0-$probability) -gt 0.065) { throw "Seeded odds mismatch: $family / $rank" }
+    }
+}
+Write-Output 'Modifier odds passed: 520 stat probabilities and 20,480 seeded gear rolls.'
+$joint = $assembly.GetType('MonsterSanctuaryMod.WildHunts',$true).GetMethod('JointChance',$flags)
+$attackStat = [Enum]::Parse($affixType,'Attack')
+$critStat = [Enum]::Parse($affixType,'CritChance')
+$commonOnly = [single[]]@(1,0,0,0,0)
+$mixedRanks = [single[]]@(0.75,0.25,0,0,0)
+foreach ($poolSize in 3,10,50) {
+    foreach ($preferred in 0,1,2) {
+        foreach ($favored in $true,$false) {
+            if ($favored -and !$preferred) { continue }
+            $itemPct = if (!$preferred) { 10.0/$poolSize } elseif ($favored) { 7.5/$preferred+2.5/$poolSize } else { 2.5/$poolSize }
+            $arguments = @($poolSize,$preferred,$favored,'Katana',$true,$critStat)
+            $attackPct = $joint.Invoke($null,($arguments + @($attackStat,$mixedRanks)))
+            $critPct = $joint.Invoke($null,($arguments + @($critStat,$mixedRanks)))
+            # 23 utility stats, +2 tickets for Katana's crit damage, +4 for species preference.
+            if ([Math]::Abs($attackPct-$itemPct*0.6) -gt 1e-8 -or
+                [Math]::Abs($critPct-$itemPct*0.25*5/29) -gt 1e-8 -or
+                $joint.Invoke($null,($arguments + @($critStat,$commonOnly))) -ne 0 -or
+                $joint.Invoke($null,@($poolSize,$preferred,$favored,'Bracelet',$false,$null,$attackStat,$mixedRanks)) -ne 0) {
+                throw "Combined hunt odds mismatch: $poolSize / $preferred / $favored"
+            }
+        }
+    }
+}
+Write-Output 'Combined hunting passed: 60 joint probability checks across 15 item pools.'

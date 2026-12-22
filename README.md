@@ -2,6 +2,432 @@
 
 See the [expansion design](docs/randomized-gear-design.md) for planned features and balance tests.
 
+**Balance trials (0.63.0)** — after the disposable `-rgmSelfTest` run,
+use `.\scripts\test-balance-trials.ps1` to validate and summarize
+`BepInEx/config/gear-trials.csv`. The [community-derived lineups](docs/build-benchmarks.md)
+hold talents and shifts fixed between equipment variants at each checkpoint.
+Level 42 uses 43 prerequisite-checked nodes and a selected ultimate.
+Starting with 0.64.65, the level-42 stat and combat fixtures also feed
+three native meals to each trained monster, including rival builds.
+Support priorities use health, mana and damage (which also scales healing
+and shielding). Crit-damage priorities use two crit-damage meals and one
+damage meal. Other seats use health and two damage meals. Each category
+uses the highest positive amount in the installed food catalog, breaking
+ties by ID. These are representative endgame choices, not a search for
+the best possible diet. No player inventory is consumed. Wild enemies
+keep their native setup. Compare meals in the trials CSV and battle log;
+pre-food snapshots are different inputs, not evidence of balance drift.
+Earlier snapshots use compact fixtures; don't compare level 38 to 42
+as a gear-only change. Each
+slot compares ordinary gear with the first randomized
+roll of the same family and a choice from five rolls. The chooser uses
+the same profile and roll priorities as the paired combat trials below.
+Seeds are offset by 1,000 per lineup slot.
+Both trial types default to the Mountain Path regional set pool. The report
+estimates how much of a neutral 1,000-point physical or magical hit gets
+through, averaged across seeds. This separates mitigation from HP.
+The CSV records native armor reduction, combined reduction before typed
+defense, and both typed ratings. These estimates exclude buffs, shields,
+bypass, elemental matchups and damage-over-time effects.
+There are 3,825 measurements. Poison and Charge use seven checkpoints.
+The other thirteen teams are endgame-only comparisons. Each lineup uses three
+seeds, four main gear choices and the applicable extra controls below.
+
+| Test level | Assumed progress | Native upgrade | Campaign gear |
+|---|---|---|---|
+| 1 | Starting gear | +0 | Common |
+| 10 | Before a Rare region | +1 | Magic |
+| 20 | Woods or Palace explored | +2 | Rare |
+| 30 | Before entering Underworld | +4 | Rare |
+| 35 | Exploring Underworld | +4 | Epic |
+| 38 | After Underworld, before Tower | +5 | Epic |
+| 42 | Tower farming | +5 | Legendary |
+
+These are test scenarios, not automatic unlock levels. The
+[wild encounter table](https://monstersanctuary.wiki.gg/wiki/Level)
+describes enemy minima, not expected party levels. The self-test logs
+normal encounter metadata by region under `[Trials] Wild floors`.
+In this installation all 16 normal Underworld entries have a minimum
+of 30 and all 11 Tower entries have a minimum of 35. Ancient Woods
+has 19 entries at 9, one at 11 and three at 20, so visiting it early
+can unlock Rare before the level 20 test. No test threshold changes loot.
+
+At level 30 an extra `vanilla3` control measures the same families at +3
+alongside the +4 control, to distinguish a crafting tier jump from a
+change in randomized equipment strength.
+The `campaign` benchmark models a well-equipped player. It uses the
+first Common roll at 1, then picks per slot from five same-quality
+candidates. This tests matching stats, not acquisition time. The
+five candidates represent a choice of builds, not five ordinary drops.
+At 42 five extra controls each use one unselected roll per slot at one
+fixed quality, from Common through Legendary. None force gems or enchants.
+Two further level 42 controls reuse the campaign items. `tempered`
+raises eligible rolls to 115% while leaving fixed damage reduction alone.
+`crafted` adds a gem and an enchantment per piece: mana regeneration
+and health for Fungi, health and mana regeneration for Troll, health
+and shielding for Targoat, crit chance and healing for Caraglow, and
+crit chance and crit damage for Brutus. This models postgame stats,
+not the time or material cost of crafting. Powers and sets stay fixed.
+Run `scripts/test-balance-trials.ps1 -CraftCoverage` to count level-42
+equipment samples per preset. A finished Legendary has every temperable
+roll at 115%, a gem and an enchant. This is a prerequisite for maximum
+potential testing, not proof of optimal family, affixes, set, power or
+rotation. The current `crafted` preset is a fixed-family control.
+Do not tune postgame encounters from the unaugmented tank trials.
+
+Use `-Variants peak,peakguard` and a fixed `-RivalVariant peak` with
+`test-paired-battles.ps1` for finished gear on both sides. Compare the
+two captures with `compare-battles.ps1 -TankTarget` and `-Actors`.
+`peak` favors the rotation's attack or support priorities; `peakguard`
+uses defensive rolls, Frozen Guardian and survival powers. Both wear a
+four-piece set. For a third comparison use `-Variants peak,peakguard,peakhybrid`
+in the paired runner. The hybrid keeps the primary weapon stat, combines
+Dawnkeeper (healers) or Frozen Guardian with Eternal Flame (Blighted King
+for non-crit builds), and retains damage alongside support or durability.
+The two pairs give two passive bonuses instead of a four-piece effect.
+`-TankTarget` reports healing and shielding differences over the same
+complete rounds; hybrid target flags stay blank because the tank thresholds
+do not apply. Add `-IncludeHybrid` to the repeated series to test all three.
+
+None of these use the artificial damage penalty or HP multiplier. All use
+legal families from the reward pool, four distinct standard powers,
+maximum rolls, gems and enchants. The fixtures model the resulting gear,
+not the materials or farming required. They are hand-built candidates,
+not a proof of optimality. Gear seeds repeat the same planned choices;
+vary the battle seed and opponent to measure combat variance.
+`scripts/test-balance-trials.ps1 -PeakCoverage` checks that all three
+gear seeds produce identical planned equipment and stats for each seat.
+It reports guard and hybrid physical and magical EHP changes relative
+to the role-focused team once per lineup. It does not
+credit dodge, conditional defenses, revives or actual combat outcomes.
+
+For repeated fights use `scripts/test-peak-series.ps1 -Team slime -Rival critical -BattleSeeds 137,5731 -Practice $practiceId -VerifyOnly`.
+Supply an existing disposable practice capture ID. Review the plan before
+removing `-VerifyOnly`. The two loadouts per seed (three with `-IncludeHybrid`)
+share one Unity process across all requested seeds. `-RivalVariant peakhybrid` independently
+selects a hybrid opponent. The runner checks the installed build against
+the latest passing native measurements before launching. Later seeds
+reuse the original input bundle. To resume, replace `-Practice` with
+`-ResumeFrom` and the completed capture IDs for the requested seeds.
+
+### Repeatable balance checks
+
+Find published runs with `./scripts/list-battles.ps1`. Use `-IncludeStaged`
+only for diagnostics: it includes failed and unpublished captures. Add `-Details` for capture
+folder names, or filter by `-Team poison` or `-Version v0.64.76`. The inventory
+reads local results from `BepInEx/config/menu-review/story-*/result.csv`.
+Completion markers are not balance certification: never pool different
+builds, policies, rule sets, or experimental probes for a win rate.
+
+See [practice tactics](docs/practice-tactics.md) for native Keeper rosters
+and first-turn analysis, [scenarios](scripts/balance-scenarios.ps1) for
+planned grids, and [trial profiles](scripts/trial-profiles.ps1) for team seats.
+The [regression runner](scripts/balance-regression.ps1) schedules and compares
+panels; [test-paired-battles](scripts/test-paired-battles.ps1) drives individual
+game launches. [Offline tests](scripts/test-offline.ps1) exercise the reports
+without playing any fights.
+
+`scripts/balance-regression.ps1` previews by default. Choose `charge-poison`
+(three Charge outfits against one Poison build), `mixed-duels` (all pairings)
+or `wild-endgame` (three regions). Rival tests swap scripted and AI seats
+on each seed. Wild seeds select the encounter as well as battle RNG, so
+compare teams within the same room and seed. These are not online PvP tests.
+
+`-Scenario shift-controls` compares four teams against the same Poison
+opponent in both directions. `plaincrit` keeps Thanatos and Dracomer Light,
+but leaves Blade Widow unshifted. `plainage` leaves Rocky, Vertraag and
+Mega Rock unshifted. Their references are `critical` and `age`. The game
+calls unshifted `EShift.Normal`; these slots learn neither shift passive.
+The controls deliberately share gear, talents and decision rules. They
+measure the cost of forgoing a shift, not the best possible build using
+unshifted-exclusive gear. Treat each pair as variants of one roster when
+assessing diversity. Peak gear seeds are repeatability checks, not three
+independent rolls; vary battle seeds to measure combat variance.
+
+```powershell
+$case = @{ Scenario='charge-poison'; Panel='Wide'; GearSeed=5731 }
+./scripts/balance-regression.ps1 @case
+# Only launch with a disposable practice ID. Keep the returned IDs locally.
+$plan = ./scripts/balance-regression.ps1 @case -Practice $practiceId -Launch
+$ids = @($plan.capture | Where-Object { $_ })
+# Only if an explicit -Limit left pending fights:
+$plan = ./scripts/balance-regression.ps1 @case -Runs $ids -Launch
+$ids = @($plan.capture | Where-Object { $_ })
+# Only for a complete panel:
+./scripts/balance-regression.ps1 @case -Runs $ids -Summary
+./scripts/balance-regression.ps1 @case -Runs $ids -Snapshot | ConvertTo-Csv
+./scripts/balance-regression.ps1 @case -Runs $ids -Check -FailOnChange
+```
+
+Smoke (1), Panel (8) and Wide (32 battle seeds) are nested. Reuse completed
+IDs when expanding on the same build. Repeat separately for gear seeds
+137, 5731 and 12007; do not pool gear effects with combat variance.
+Wide Charge vs Poison costs 192 fights per gear seed. Look at sweeps,
+side splits and unanswered wins before drawing conclusions from average
+damage. The two sides of a single seed are paired, not independent samples.
+
+For reproducible playback across different local settings, pass
+`-FastPractice` when launching or resuming a grid. This pins the native
+speed multiplier to 3 in the disposable benchmark only. It doesn't raise
+the 20 FPS cap or change saved options. No throughput gain is guaranteed.
+Keep playback modes separate within a panel. Use
+`./scripts/compare-practice-speed.ps1 -Reference $normalId -Replay $fastId`
+to check ordered combat events, result totals and approximate elapsed time
+between creation and final write of each steps log. Startup is excluded.
+This diagnostic does not replace full same-build validation.
+
+Use `./scripts/balance-regression.ps1 -Scenario aging-poison -Panel Smoke -Checkpoint aging-run1 -Matrix | Format-Table`
+for row-team wins and losses against each column. Partial checkpoints work:
+only completed reciprocal pairs count, and each side assignment counts once.
+A dash means no paired results yet, x means self. Use `-Scenario roster-duels`
+for one finished build per profile (272 fights per seed). Keep `-Limit` small;
+the matrix does not launch the game. Summary, snapshot and regression checks
+still require the entire requested schedule.
+
+Replace `-Matrix` with `-Openings` for one row per scripted opener and AI
+defender. The `slime-critical` scenario isolates this pairing across seeds.
+`zeroResponders` counts battles with no recorded defending actor in round one;
+`noReplyWins` requires a scripted victory without any opposing move all fight.
+`fallBeforeReply` counts battles with an enemy reaching zero HP before its
+team's first move. `fullHpFalls` counts individual full-to-zero HP events
+in the opening round. Changing sides also changes the AI's action choices;
+these results cannot isolate initiative alone.
+Add `-ByMove` to `-Openings` to group by both round-one move sequences.
+The [decision audit](docs/practice-tactics.md) compares these choices
+with player guides and describes the optional `-Tactical` rival policy.
+The number before a move is the zero-based party slot. The rounds and
+seed lists correspond in order. A missing reply refers to round one only.
+
+For matched gear swaps, inspect `pressureWindows` on each `GearSwap` summary.
+Each side and seed gets its own comparison of HP plus shield removed,
+including the periodic portion separately. Exclude both terminal rounds
+by stopping before the shorter fight ends. No window is reported for a
+first-round finish or missing shield telemetry. This measures whole-team
+pressure, not the intrinsic damage multiplier on an individual attack.
+
+For longer grids add `-Checkpoint aging-run1` to the first launch.
+On subsequent calls use the same case and checkpoint without `-Practice`
+or `-Runs`. Omit `-Launch` to preview remaining fights, or pass `-Summary`
+or `-Check` after completion. The local journal under
+`BepInEx/config/menu-review` stores capture IDs, not saves. Each resumed
+capture is validated again. Use a new name after switching plugin builds,
+practice sources or scenarios. Do not run two writers on one journal.
+
+Single-process tester (0.64.78+). Preview the combined, deduplicated schedule
+with `./scripts/run-battle-suite.ps1 -Suite all -AllCases`. Add `-Seeds 2` for
+two seed passes, or replace `-AllCases` with `-Cases 4` for a short test.
+Only `-Launch -Practice $practiceId` starts the game. A direct reciprocal pair:
+
+```powershell
+$pair = ./scripts/test-paired-battles.ps1 -Team poison -Variants peak -Rival plainage -RivalVariant peakhybrid -Seed 5731 -BattleSeed 137 -Practice $practiceId -ReturnLeg
+./scripts/compare-battles.ps1 -Runs $pair.capture,$pair.returnCapture -Matchups
+```
+
+All queued fights share one muted process. The grid's old `-SharedLaunch`
+switch is redundant. Each fight reloads an isolated save through the title
+screen following a victory or defeat. A timeout, failed reset, unexpected
+process ID or missing result aborts the queue. There is no restart fallback.
+The runner stages all save copies up front, so check disk space before
+selecting a large panel. Verify a short mixed run in-game before long tests.
+
+For legacy two-leg captures only, compare against standalone references:
+
+```powershell
+./scripts/compare-shared-pair.ps1 -First $firstId -Reverse $reverseId -ReturnCapture $pair.returnCapture
+```
+
+Check both rows. A matching outcome alone is insufficient: `matched`
+also requires matching setup scaling, decision damage and recorded events.
+These replays are controls, not extra seeds. Setup time includes Steam
+confirmation for fresh launches, so do not equate it with CPU time.
+
+For a stalled battle, inspect `unity.log` in the first capture's directory.
+It covers both fights. Check the first exception before the timeout: a
+failed action callback can leave the menu waiting for an animation that
+never starts. The runner rejects logs with unhandled exception headers.
+
+For each fixed matchup, `scriptFlipPct` is the percentage of distinct
+seed pairs with different winners while the named build is scripted.
+`aiFlipPct` measures it defending under AI control. A blank means fewer
+than two seeds, different rooms or an unavailable side. These are descriptive differences,
+not independent trials or probabilities of a balance change. Scripted
+round counts show the minimum, median and maximum. Wild comparisons
+group by actual opponent lineup and room, not just region.
+
+Use representative strategies, not every combination. Choose shifts, talents,
+gear and augments that serve the build. Peak fixtures model the finished
+item, not the cost or sequence of crafting it. Check what actually happens
+with `./scripts/compare-battles.ps1 -Runs $ids -Mechanics`. Each side shows
+the highest stacks sampled on living monsters before scripted decisions,
+periodic HP damage taken by source, shield absorption, and moves started
+before its first zero-HP event (including a move in progress). Zero HP
+need not be permanent. Blank move counts mean no fall or no wild AI trace;
+critical hits are only recorded for the scripted side. Effects between
+samples may not appear.
+
+Smoke references exist for `aging-poison` (fed, 0.64.65) and
+`charge-poison` (pre-food, 0.64.62), gear seed 5731. The former isolates
+the Aging pair from `shift-controls`; inspect `ShiftSwap` rows for
+response counts, first zero HP and shields by side. Review snapshot
+output before saving it as `scripts/balance-baselines/<Scenario>-<Panel>-<GearSeed>.csv`
+or pass a reviewed CSV with `-Baseline`. Never replace it automatically.
+Collect fresh captures after changing builds. Check compares exact outcomes
+and combat metrics; input changes need separate review. A flag is not an
+automatic balance failure. Keep raw logs, save data and capture IDs local.
+
+Add matchups to `scripts/balance-scenarios.ps1`. For a new trio define
+the builds in `BalanceTrials.cs`, training in `TrialTalents.cs` and three
+ordered expectations in `scripts/trial-profiles.ps1`. Check the rotation,
+run `test-offline.ps1 -IncludeTrialProfiles`, then refresh the in-game
+trial measurements before taking a new baseline.
+
+Schedule a level-42 comparison with `test-matchup-grid.ps1`. The default
+is a preview. This example schedules six rival battles per seed, pairing
+each team with each other team in both directions. Add
+`-Regions Underworld,AbandonedTower` instead for a wild PvE panel.
+
+```powershell
+$panel = @{ Builds='charge/peak','slime/peakguard','poison/peakhybrid'; BattleSeeds=137,5731 }
+./scripts/test-matchup-grid.ps1 @panel
+# After a passing native self-test, use a completed disposable practice ID:
+$plan = ./scripts/test-matchup-grid.ps1 @panel -Practice $practiceId -Launch
+$ids = @($plan | Where-Object capture | ForEach-Object capture)
+# Repeat the following two lines until all rows have captures.
+$plan = ./scripts/test-matchup-grid.ps1 @panel -ResumeFrom $ids -Launch
+$ids = @($plan | Where-Object capture | ForEach-Object capture)
+```
+
+Each grid launch runs all remaining fights unless explicitly bounded with
+`-Limit`. Only fully verified queues can contribute checkpoint IDs. Keep
+wild and rival panels separate for grid comparisons.
+
+To check matchup diversity without launching, pass completed capture IDs to
+`./scripts/compare-battles.ps1 -Runs $ids -Matchups`. Use one source save,
+gear seed and ruleset per report, with finished Peak, Peakguard or Peakhybrid
+loadouts. Use `Where-Object kind -eq Matchup` for individual results, or
+filter on Rival or Encounter for summaries. Filter on GearSwap to ask
+whether changing equipment on the same roster changed who won. Include
+two or three outfits on that roster and a common external opponent.
+Each pair reports wins kept, losses kept, and wins gained or lost from
+baseline to replacement. For example, `+137/script,-137/ai` means the
+new outfit turned a defeat into a victory when scripted, but lost a
+previous win when controlled by the AI. No net change in wins does not
+mean no change in matchups. Check `excludedSeeds` for missing comparisons;
+zero matched games means no evidence. Same-roster duels don't count as
+external opposition.
+
+- Offline rivals: include each battle and its side swap (see
+  `reverse-match.ps1`). A split means each build won once. Read script
+  and AI wins separately: swapping also changes who controls a team.
+  On Matchup rows, `scriptWonBoth` and `aiWonBoth` divide the splits by
+  which controller won both games. This cannot isolate initiative from AI
+  decisions. `meanOwnResponders` and `meanOpposingResponders` count distinct
+  defenders acting in round one, averaged over seeds when that side defends.
+  Unanswered wins and losses require no logged defending action in the
+  entire battle; a late response still counts. These fields are blank for PvE.
+  `completeGrid` means every supplied build faced every other supplied
+  build on the same seeds. It says nothing about untested teams. Each
+  matchup appears from both perspectives; don't add both as new fights.
+- Wild PvE: use captures from 0.64.61 onward with logged gear. Each
+  room and exact enemy lineup is reported separately. Compare the same
+  battle seeds across builds within each encounter. Three outfits on the
+  same team count as one roster. A single win counts as an observed
+  solution; check the per-build results for reliability. Across multiple
+  encounters, WildSeries names an `onlyWinningTeam` only if the same
+  roster was the sole winner everywhere against the same tested alternatives.
+
+To reanalyze without launching, use `compare-battles.ps1 -Runs $ids -PeakSeries -Rounds 2`.
+The report requires one Peak and one Peakguard fight per battle seed
+(plus one Peakhybrid per seed if any hybrid captures are supplied),
+with identical learned actions, original save, gear seed and finished
+opponent. Wins and median duration include all fights. Combat averages
+use a fixed number of full rounds (default one), excluding the entire seed
+if any fight ended too soon. Check `measuredSeeds` and `excludedSeeds`
+before interpreting these averages; a blank means no eligible seeds.
+`openingFalls` counts all allied drops to zero HP in round one, including
+multi-hit kills. `fullHpFalls` counts individual HP loss events from full
+to zero across the fight. Neither counts unique monsters: a revived ally
+can fall again. Compare `meanActions` with pressure when a knockout
+changes how many actions the team can take.
+
+Read each style against the role-focused `peak` build on the same battle
+seed. `winsGainedVsPeak` and `winsLostVsPeak` count reversals separately,
+even for fights too short for the damage window. `physicalGainPct` and
+`magicalGainPct` compare starting team EHP. `pressureCostBySeed` reports
+the percentage of enemy HP **and shield** damage given up over the shared
+rounds: 30% means 30% less pressure, −20% means 20% more. The minimum
+and maximum show the spread across seeds, not confidence limits.
+`pressurePairs` omits short fights and seeds with zero baseline pressure.
+Check the win reversals and action counts before attributing a pressure
+change to damage per hit.
+
+Choose **one** benchmark ruleset. `-Rival critical` tests a trained
+offline team under `KeeperScaledRival`: 0.32× outgoing damage on all six
+level-42 participants and, from 0.64.75, offline Keeper Infinity upkeep
+starting in round 11. Both sides gain one stack per normal upkeep through
+the game's own callback. Switch-ins do not earn another stack. The
+underlying encounter still uses normal turn rules and either native AI
+or the explicitly selected practice policy. This is not
+a native Keeper duel or online PvP. Replace the rival option with
+`-Region AbandonedTower` for `WildPvE`: a normal wild trio at level 42
+without the practice multiplier. Each regional seed is reported separately
+because it can change the room and opponents. Never pool these results
+when tuning campaign encounters. Wild captures check the roster against
+the stat trial but lack rival mode's item-by-item equipment trace.
+For short fights, compare `firstRoundWins` with
+`winsBeforeObservedEnemyTurn`. The latter requires a round-one win with
+no observed enemy MonsterTurn phase. Passive effects and upkeep damage
+can still occur. `openingEnemyFalls` counts enemy drops to zero HP, not
+distinct kills. These opening metrics include partial rounds even when
+there are no eligible complete rounds.
+At 42 the campaign items are also rolled with four alternative loot
+origins: Magma Chamber (Eternal Flame), Underworld (Blighted King),
+Sun Palace (Dawnkeeper) and no regional preference. The normal Mountain
+Path profile favors Frozen Guardian. A region biases the set selection,
+not the chance to receive a set. The validator checks that only set
+membership changes between matching items.
+Three level 42 style controls select complete outfits from the same
+five Legendary candidates per slot as campaign. They retain the best
+available weapon profile for the role. Offense favors attacker damage
+or the support monster's healing/shielding; defense favors durability;
+balanced adds both scores. The heuristic considers roll strength, selected
+set thresholds and relevant powers, counting each power only once. It
+doesn't guarantee optimal play or simulate every conditional trigger.
+Two sandbox-only trials mark two balanced pieces (`mixed`) or four
+defensive pieces (`fortified`). Each adds 12% health and costs 9% hit
+damage additively. The full trio at four marks each also targets 64%
+of normal poison, burn and congeal multipliers. No player equipment is
+changed. Run `-Variants offense,mixed,fortified` for this experiment.
+Compare `guard8`, `guard9` or `guard10` against unmarked defense with
+`-Variants offense,defense,guard9` or as the rival variant. These use
+the same defensive equipment and damage cost but add 8%, 9% or 10% HP
+per piece. `test-balance-trials.ps1 -TankCoverage` reads each rate
+from the in-game self-test. For each seed, `meanMissPoints` uses the larger distance of
+the two EHP gains outside 90–100%, then averages over seeds. Below and
+above counts can overlap if the two gains miss in opposite directions.
+Use `-DefenseTradeoffs` instead to inspect individual wearers before
+marking. Positive deltas favor defense over the named reference outfit.
+`floorDelta` compares the smaller of the two EHP values for each outfit.
+
+`bulwark` tests the defense, balanced and offense outfits with the
+wearer's actual stats. It keeps the outfit with the highest lower EHP,
+breaking ties on the higher EHP. With that weapon fixed, it tries each
+accessory candidate in slot order, keeping improvements. This takes at
+most 15 stat checks per wearer, not an exhaustive search. It ignores
+dodge, revives and conditional effects not reflected in neutral EHP.
+`bastion` uses that same outfit with four 12% marks. Compare using
+`-Variants offense,bulwark,bastion` and `compare-battles.ps1 -TankTarget`.
+`costVsBulwarkPct` measures damage lost against the same unmarked items.
+The CSV includes neutral physical and magical effective HP and one
+column per item: family, rarity, modifiers with roll basis points,
+implicit, set, power, Echo ID, gem and enchant separated by colons. Native controls
+show the family and `native`.
+These are controlled comparisons, not team win rates or a claim that
+every monster, skill or item is obtainable at those levels. Actual
+rarity unlocks still depend on exploration. Combat trials use level 42.
+Tome is a Misc accessory. New rolls favor Mana and Mana Regeneration;
+this does not rewrite existing items.
+
 This repository contains a BepInEx plugin that adds an opt-in, loot-driven
 game mode to Monster Sanctuary. It is designed as an MMO-style equipment
 progression layer: ordinary weapons and accessories are replaced by generated
@@ -72,8 +498,27 @@ primary file. The next normal save writes the current gear. If no version
 matches, restore a matching pair from your own backup. Older saves have no
 fingerprint and require the primary gear file until saved with this version.
 
-When starting New Game Plus with Randomized Gear switched off, generated
-equipment reverts to its original base item and upgrade tokens are omitted.
+In New Game Plus (0.46.0), keeping Randomized Gear on preserves your stash,
+named loadouts, forge supplies and rolls. Shops refill and Keeper milestones
+start over. If enabling Relics of Chaos makes a carried item incompatible
+with its wearer, it returns to the bag after the new roster is set up.
+It keeps its Echo, lock and favourite status. If you turn off only Relics
+of Chaos, you can still reforge the item after the campaign. Its Echo stays
+inactive until you enable Relics again in a later New Game Plus.
+With Randomized Gear off, stashed gear returns to the bag and generated
+items become their base equipment, including any family chosen by reforging.
+Duplicate copies stack. Upgrade tokens and mod-only bonuses do not transfer.
+
+Monster Army (0.47.0): each fixed strength milestone adds one party-level
+piece at the current campaign rarity cap. Repeatable milestones don't grant
+the bonus. Equipment rewards from donations roll like reward boxes. The
+donated monster's own equipment returns without a reroll.
+
+Monster Farm (0.48.0): after the final tower event, each ten-win level-cap
+restock delivers one Scrap per resident (up to three), plus one Arcane
+material for a full crew of three or more. Check the Basic journal's Farm
+entry for the next delivery. Level-ups, moving monsters and starting New
+Game Plus never trigger a delivery. Residents keep their equipment.
 
 ## Optional postgame scaling
 
@@ -91,6 +536,89 @@ rewards follow the enemies that spawned, not a level gained during combat.
 The map level itself is unchanged, so chests keep their original area level.
 Fixed encounters, Champions, guaranteed egg fights, Keeper duels and Arena
 runs keep their own rules. To switch back, turn the setting off and restart.
+
+## Named equipment loadouts
+
+From Weapons or Accessories, choose **Sort → Loadouts**, select an active
+monster, then **Save current**. Give the build a unique name. Each save
+holds up to 12 builds. Equip at least one piece and use only randomized
+gear. Empty slots are saved too.
+
+Select a monster and a saved build to preview the slots. **Apply** appears
+only when the entire swap is possible. Missing items, gear on other
+monsters, incompatible Echoes and unavailable extra slots block the swap.
+Select a slot to inspect rolls and effects for the saved item or the
+piece it would replace. Inspecting a slot never applies the build.
+Choose **Selected: Loadouts** on an in-use piece to find its wearer.
+For reserved gear in the bag, choose **Loadouts** directly on the item.
+The number before each build name is the saved slot, including empty
+slots in the numbering. Longer lists are split into pages of five.
+When a swap changes set bonuses, Legendary powers or active Relic
+Echoes, **Inspect effects** lists the changes five at a time. Select
+a set to see each tier gained or lost, or a power or Echo to read its
+description. Keeping one copy of a duplicate Legendary power retains
+the effect. Echo counts show the net change in copies, not a guarantee
+that every bonus stacks. The preview is hidden for unavailable builds.
+If the wearer, rolls or effects no longer match the preview, reopen the
+build before applying it. If an inventory step fails, the mod restores
+the equipment slots, bag rows, HP and mana from before the swap.
+
+**Equipped gear → Selected** compares the current outfit with the saved
+one, showing only changed contributions. Attack, Magic, flat HP, flat Mana,
+flat Mana Regen and critical bonuses use the wearer's equipment multipliers
+and round each slot separately. Critical bonuses include Eternal Flame.
+Percentage rows for HP, Mana and Mana Regen show gear multipliers separately
+from flat points (100% is neutral). They include Frozen Guardian, Blighted
+King, Dawnkeeper and one copy of Unbroken. General Damage combines item multipliers.
+Physical and magical defense show the reduction from each rating alone
+(up to 20%). Healing and shielding show separate outgoing and received
+multipliers, with 100% meaning no change from gear. Outgoing values include
+two-piece Dawnkeeper, three-piece Frozen Guardian and one copy of Second
+Wind. Conditional set bonuses such as healing a shielded ally are excluded.
+The comparison also shows damage reduction, dodge, debuff and crit
+resistance, buff strength, damage over time, first-hit damage, non-critical
+damage and lifesteal. First-hit and non-critical bonuses apply only on
+qualifying hits. Lifesteal shows the combined share before individual
+heals are modified and rounded. Damage reduction excludes armor, buffs
+and the final combat cap; damage over time excludes other party members.
+These are gear contributions, not final combat totals. Check
+**Inspect effects** separately for set thresholds, powers and Echoes.
+Unequip ordinary gear manually first. Applying returns displaced pieces
+to the bag and doesn't change skills. Under **Manage**, **Overwrite**
+replaces a build with the selected monster's equipment. **Delete** forgets
+the build, not its gear. All three confirmations start on **Cancel**.
+Referenced items are protected from sale, salvage, storage and automatic
+fallback selection until no loadout uses them.
+
+## Equipment stash
+
+Select an unequipped weapon or accessory in Inventory and choose **Store**.
+Unpin comparison items first. Gear reserved by a saved team cannot be
+stored. Locked and favourite pieces keep both markings.
+The stash changes an item's location only after checking that the game
+moved exactly one copy. If the inventory operation fails mid-transfer,
+the mod restores both equipment lists and leaves the stash flag unchanged.
+
+Open **Sort → Stash** in either equipment category to see both types,
+highest rarity and then highest level first. **Filter gear** searches both
+categories using the same options as the bag. For example, choose an
+equipment set, then narrow by rarity or a specific modifier. **All** clears
+the current stash search. Inspecting an item keeps the filters and page;
+reopening the stash starts fresh. Bag filters are separate.
+Select a piece to inspect
+its rolls or effects, or choose **Withdraw** to put it back in the bag.
+Stored pieces count in the collection but aren't available for sale,
+salvage or automatic equipping. Storage belongs to the save's gear file;
+always back it up with the matching story file.
+
+## Keeper duel milestones
+
+The first story Keeper victory at each unlocked rarity cap grants one
+encounter-level item at that rarity, directly to your bag. Check **Gear
+guide → Champions → Keeper** for the four milestones. A win at Epic
+doesn't grant skipped Magic or Rare prizes. Challenges, retreats and online
+matches don't count. Legendary prizes draw from the ordinary power pool.
+Older saves start with no milestones claimed; past wins aren't retroactive.
 
 ## Optional empowered Champion rematches
 
@@ -140,8 +668,8 @@ Check the Gear guide title for the saved seed. Set the option back to
 
 The setting is separate from the game's Randomizer seed. It cannot change
 an existing run. New Game Plus that carries randomized equipment also
-carries its loot sequence. Version 0.35.0 writes `RGM11` gear files for
-both seeded and unseeded runs. It adds hunting progress, the restock counter
+carries its loot sequence. Version 0.43.0 writes `RGM15` gear files for
+both seeded and unseeded runs. It stores Keeper milestones, hunting progress, the restock counter
 and fixed family traits while preserving collection history and
 sold offers from `RGM9` onward. Existing `RGM8`
 listings start available because previous purchases weren't tracked. Older saves upgrade
@@ -227,6 +755,21 @@ mark it as a favourite (`*`), or lock it against sale (`[L]`). A favourite
 alone does not prevent selling. Locks allow equipping and blacksmith changes.
 Both marks belong to the individual item and persist across saves.
 
+At a merchant, choose **Sell**, highlight randomized gear and use **Interact**
+for **Bulk sell**. Pick one rarity (Common, Magic or Rare) across both weapons
+and accessories. Select a piece to inspect its rolls or choose **Keep this
+item**. Only checked rows are sold. Use **Include in sale** to put an item
+back. Choices last for this review only, including when you cycle through
+pages. The final page offers confirmation if at least one piece is checked.
+The excluded count covers bag entries of that rarity that won't be sold.
+Favourites, locks, pinned gear, worn items and saved-team pieces are protected.
+The final prompt defaults to Cancel. Each item pays the same gold as a single
+sale. A changed selection or insufficient room for the gold cancels the batch.
+For single and bulk sales of randomized gear, the merchant pays only after
+the selected items leave the bag. If removal fails or changes unrelated
+rows, the mod restores the equipment lists, comparison pin and gold.
+Reopen the sale to try again; a failed confirmation cannot be reused.
+
 To star new loot automatically, open Weapons or Accessories in Inventory,
 then choose **Sort gear → Auto favourites**. Toggle the first row to `[X]`,
 choose the minimum rarity, item level and roll quality, and select any
@@ -238,12 +781,44 @@ all gear, including items without a set. **Cancel** anywhere
 discards the whole draft. **Apply to all saves** updates the rule immediately
 for future randomized gear, without changing your current inventory.
 
+For optional **Drop notices**, use the same editor, select **Drop notices**,
+enable the first row, then choose a minimum rarity and whether to show
+only favourites. **Can equip** toggles the wearer hint for drops and
+merchant inspection. Return and choose
+**Apply to all saves**. Notifications work even with auto-favourites off.
+These settings affect only the extra notice, never the reward or its popup.
+
+Notices wait for exploration and show for three seconds each, keeping
+the latest 12 pending drops. A monster name and slot number indicate an
+empty slot or a raw gear improvement (`+`) with no lower stat or change
+of power or Echo. A hint never suggests removing a set piece for a
+different set. A matching drop can replace non-set gear with equal stats
+if it unlocks a bonus. The hint favors the highest newly unlocked tier
+across your active monsters and shows the effect. Ties follow party order.
+For a given monster, a compatible open slot takes priority over replacing
+gear. Flat stats and critical bonuses use the wearer's equipment multipliers
+and slot rounding, so a gain that rounds away in the offhand doesn't earn
+a plus on its own.
+This isn't a combat forecast. Compare the item
+before equipping it. Gear sold or salvaged before display is skipped.
+
+At the merchant, use **Interact** to inspect rolls before buying, even if
+you cannot afford the offer. With **Can equip** enabled, the rolls page
+also suggests a monster and slot when there is room. For example, a set
+name followed by **(2)** means the swap unlocks its two-piece bonus.
+Read the set details for the effect. This hint works with drop notices
+turned off; no suggestion does not mean the item is unusable.
+
 Alternatively, edit the `[Loot]` section of
 `BepInEx/config/com.adyem.monstersanctuary.randomizedgear.cfg` between sessions.
 The feature is off by default. For example:
 
 ```ini
 [Loot]
+DropNotices = false
+NoticeRarity = Rare
+NoticeFavouritesOnly = false
+NoticeWearer = true
 AutoFavourite = true
 MinimumRarity = Rare
 MinimumItemLevel = 20
@@ -262,8 +837,76 @@ salvage and extraction, not sale. The filter never discards items.
 
 Choose **Pin for comparison**, then select a second weapon or a second
 accessory and choose **Compare with pinned**. Each row reads from pinned to
-selected. Hybrid weapons show both attack values. The comparison describes
-item modifiers, not final monster stats after skills or buffs.
+selected. Hybrid weapons show both attack values. Gem and enchantment
+rows identify the source of bonuses already included in the totals.
+Health, Mana and Mana Regen use the item's individually rounded values.
+General Damage, healing, shielding, dodge and damage reduction include active Echo
+adjustments, including negative values. Choose **Inspect effects** and
+then **Pinned** or **Selected** for set bonuses, Legendary abilities,
+Echo restrictions and eligible roster members. Only sides with effects
+appear in that picker. For an equipped pin,
+rows marked **~** estimate the wearer's stats after an eligible swap.
+Crit Chance and Crit Damage use the same offhand rounding and Eternal
+Flame thresholds as the skill forecast. These totals exclude enemy
+resistance and skill-specific bonuses. The average damage view applies
+the selected target's crit modifier and limits hit probability to 100%.
+The Mana Regen estimate includes offhand rounding and three-piece
+Dawnkeeper or Blighted King changes. It starts from the rounded stat,
+so a swap can differ by one point. It doesn't predict mana spent on
+skills, temporary combat effects or passive conversions.
+Healing and shielding previews show the wearer's outgoing and incoming
+multipliers separately. A value of 100% is the normal multiplier, not
+100% extra. Outgoing estimates include active Echo stat bonuses,
+Dawnkeeper, Frozen Guardian and one copy of Second Wind. These effects
+keep full strength in the offhand. They do not predict triggered heals,
+overhealing or shield caps.
+For offhand swaps the **~ General Damage (50%)** row shows just that slot's
+contribution. The ordinary item row still shows the full bonus.
+**~ EHP** estimates how much physical or magical damage a full-health
+wearer can take before and after the swap. It includes Defense, passive
+damage reduction and capped typed mitigation. It assumes a neutral hit
+without bypass, temporary buffs, shields or procs. Removing mitigation
+at the cap may overstate the loss if other bonuses already reached it.
+
+**Healing skill estimates (0.64.20)** — pin worn gear and compare a
+replacement to see how much each eligible ally heal would restore per
+recipient before overhealing. The `~ skill (Nx)` row totals all pulses
+using the caster's projected Magic, Attack, max HP, max Mana and healing
+multiplier. It assumes a neutral recipient and excludes combat triggers,
+critical heals and target bonuses. Potions, conditional heals, caster-only
+effects, multiple healing components and damage-dependent heals are omitted.
+Unchanged estimates don't take up a row.
+
+**Shield skill estimates (0.64.19)** — pin worn gear and compare a
+compatible replacement. Changed ally shields appear as `~ skill (Nx)`
+rows with total output per neutral recipient, rounded once per pulse.
+The estimate includes the caster's projected stats and shield multiplier.
+It excludes target bonuses, caps, combat buffs and triggered effects.
+Skills that depend on the target's HP, caster-only shields, composite
+shield actions and swaps that change native flat Defense are omitted.
+
+**Base skill damage (0.50.0)** — pin worn gear and compare it with a
+compatible replacement. Choose **Base skill damage** and another active
+party member as a sparring target. Each row shows a learned attack's
+total across its listed hits against that one target, pinned → selected.
+The target never takes damage. The option requires an eligible target
+and at least one supported attack.
+
+The default view assumes no critical hits. Choose **Average damage** to
+weight normal and critical hits by the displayed chance against that
+target. The comparison includes the skill's critical damage bonus,
+offhand rounding and Eternal Flame thresholds. Non-critical bonuses only
+count toward normal hits. Conditional passive bonuses aren't simulated.
+
+Both views are neutral estimates, not the combat preview. They
+use Attack or Magic, the skill's hit count and scaling, first-hit and
+non-critical equipment bonuses, defense bypass, area mitigation and
+typed defense. The estimate replaces the worn item's damage bonus,
+including half-strength offhand bonuses, and accounts for One Punch Fist
+and Static Loop Echoes. It leaves out elemental matchups, live combat buffs,
+combo, charges, extra hits, Legendary triggers and other Echo callbacks.
+Gravity, shield bursts and attacks with multiple
+damage components are omitted.
 
 Use the normal sort button in Inventory or Equipment to put rarity, item
 level, favourites or locked items first. **Highest roll first** compares
@@ -276,6 +919,14 @@ same name. When narrowing, the counts reflect only the current results.
 **More filters**
 offers minimum rarity, minimum item level, favourites, locks, roll quality and, in Relics
 of Chaos, individual Echoes. Thresholds come from the gear in your bag.
+
+**Modifier** finds a stat whether it comes from a roll, the item's inherent
+bonus, a socketed gem or an enchantment. For a particular source, open
+**More filters → Modifier** and choose **roll**, **fixed**, **Gem** or
+**Enchant**. Only sources present in the current selection are offered.
+For example, choose **Gem → Show all** to find every socketed item, or
+**Gem → Mana** to find a Mana gem to remove. Roll quality, auto-favourites
+and merchant markers still use the rolled modifiers only.
 
 Choosing a new filter replaces your selection. To combine several, choose
 **Narrow results** after applying the first one. For example, select Rare+
@@ -307,6 +958,63 @@ Open **Inventory → Weapons or Accessories → Sort → Gear guide** to browse
 all powers, regional sets and the gear your monsters are wearing. If Relics
 of Chaos is enabled, the guide also lists eligible Relic Echoes and their
 restrictions. Select an entry for details and confirm to return to its page.
+
+**Hunting** lets you search by item name or random modifier. It lists only
+hatched species with preferred equipment, using the same tables as wild
+drops. For example, look up critical chance to find both Catzerker and
+Blade Widow once hatched. **Hunting → Modifier** ranks species that favor
+the chosen stat by the chance of rolling it on bonus gear per eligible
+single-species victory. The estimate uses the area level, story cap, both
+item pools and the number of rolls at each rarity. A weapon reserves its
+first slot for its attack profile. Each later draw removes the rolled
+modifier from the pool. Fixed traits don't count, and the preferred items
+listed under a monster are examples, not required for the stat to roll.
+
+**Hunting → Item name** ranks preferred species by the chance of the named
+item per eligible single-species victory. The Rare+ figure is the chance
+of that item **and** at least Rare quality, using the current story cap and
+estimated area level. The modifier shown is a preference, not guaranteed
+or included in either percentage. For example, each of Catzerker's two
+preferred items gets 3.75% per victory from the preferred pool plus its
+share of the unrestricted 2.5%. Other species can still drop these items
+through unrestricted rolls. Ordinary battle rewards aren't counted.
+
+**Hunting → Item name + Modifier** lets you select a specific base item
+and one legal random modifier, then ranks all hatched species by the chance
+of both on the same bonus drop. For example, look up Katana with Crit Chance.
+The calculation uses the species' preference when rolling that exact item,
+including on unrestricted drops. It does not count fixed traits. A species
+without preferred gear uses the whole item pool. Select a result to review
+the estimated area level. Back returns to the previous selection page.
+
+**Hunting → Weapon odds** ranks hatched species for physical, magical or
+hybrid weapons. Each percentage is the chance of that profile from the
+bonus drop per eligible victory against just that species, including
+fights that award no gear. It accounts for accessories, the unrestricted
+pool and both family and species preferences. In a mixed fight, average
+the chances for the distinct species present. Two Catzerkers and one
+Frosty count as one species each. The 70% in the hybrid label describes
+stat strength, not drop probability. Browsing never advances the loot seed.
+
+**Hunting → Set odds** estimates the chance per eligible wild victory of
+getting each set through the extra hunt drop alone. The detail page
+breaks the current area's total down by unlocked rarity and compares it
+with favored areas at the same estimated item level. The actual encounter
+level can differ. The estimate excludes ordinary rewards, chests and
+other bonus sources. It does not depend on hatching a particular species.
+
+Select a set to check its odds, inspect its effects or find pieces you
+already own. The effects page shows your best count on a single monster.
+Bonuses unlock at two, three and four matching pieces on that monster;
+pieces split across teammates do not add together. Open an owned piece to
+see its rarity, item level and location (wearer, inventory or stash).
+Leaving a favored region does not turn off the bonuses.
+
+For example, at item level 42 with Legendary unlocked, 2% of rolls are
+Legendary. A Legendary has a 40% chance to carry a set. In Abandoned
+Tower, two thirds of set rolls favor Eternal Flame. Including the 10%
+hunt trigger gives about 0.053% per eligible win for a Legendary Eternal
+Flame bonus item. A non-local set there has one sixth of those odds.
 
 **Shop odds** lists the crafting tier, restock probability and gold price
 multiplier at your current party level. Locked rows show where to unlock them.
@@ -343,17 +1051,59 @@ team can use an unequipped spare from the bag. The replacement
 must pass the monster's equip restrictions and match the weapon profile
 (or be hybrid), or share an accessory modifier, Legendary power or active
 Relic Echo. Among compatible spares, matching the original set improves
-the score. An active Echo match carries the same weight as a Legendary
-power match. The search excludes locked items, favourites and items requested by other team
-members. Check the resulting loadout: the game saves the team after loading.
+the score. A matching Legendary power qualifies a spare and earns bonus
+points only if the monster isn't already wearing that power. A duplicate
+can still qualify through other matches. An active Echo match carries
+the same weight as restoring a missing power. The search excludes locked, favourited, pinned and worn pieces,
+ambiguous stacks and items requested by **any** saved team. This protection
+applies to substitutes, not to the team's own exact requests.
+For either kind of randomized item taken from the bag, the mod checks
+that one unique, unstacked copy left the right category and other rows
+remained unchanged. An interrupted removal restores both bag lists for
+that transfer. This does not undo earlier successful swaps in the team.
+
+The fallback favours bonuses for learned healing, shielding, buffing and
+damage actions. Since 0.64.22, compatible spares also get a smaller
+preference for stats that increase a learned heal or shield. This checks
+the skill's caster scaling, not target HP. For example, mana and mana %
+can help a mana-based shield, while typed mitigation doesn't increase
+the Defense used by a shield. Multiple scaling stats don't stack that
+preference. All damage components of a learned action count. Hybrid weapons
+get the attack preference when both damage types are learned, or the smaller
+support preference when a heal or shield uses a stat not covered by the
+monster's attacks. Neither preference bypasses the weapon profile check.
+Potions are ignored. A learned physical or magical attack makes General Damage
+useful on either slot. It doesn't qualify an unrelated accessory or replace
+the required weapon profile. A piece that activates a two-, three- or four-piece set
+bonus can beat a higher-level spare. When completing a set, the optimizer
+gives extra weight to an attacker that can directly apply the corresponding
+Burn, Chill or Poison, or a Dawnkeeper wearer that can both shield and heal.
+Random debuffs and passive triggers don't count toward that extra preference.
+Teammates can still enable the bonus in battle. A guaranteed debuff-resistance passive
+means debuff resistance alone won't qualify a replacement accessory.
+When scores tie, the team prefers stronger rolls on useful stats, including
+matching inherent bonuses and enchantments. A tie after that goes to the
+lower item ID. Socketed gear stays protected from automatic substitution.
+Check the resulting loadout: the game saves the team after loading.
 
 ## Blacksmith forge
 
 Select generated gear at the blacksmith and choose **Forge / salvage**.
+If a piece belongs to a named build, **Loadouts (N)** on the initial menu
+shows how many builds reference it. Select it to see their names and slot
+numbers without paying or changing the item. These builds share one piece:
+rerolling or changing its set affects every build that uses it.
 Raising rarity, rerolling everything and replacing one modifier each show
 the price before spending anything. The initial selection is Cancel. If
 the item's rank, reroll count, roll strengths or quoted price change while
 the prompt is open, reopen the item to review it again.
+Only the current smith popup can accept a choice, and only once.
+Cancelling and reopening the same recipe invalidates the first confirmation
+even if the item and price are identical.
+For these three operations the smith checks the gold and each ingredient
+deduction before rolling. A failed payment restores the affected inventory
+lists, including upgrade tokens. If applying the roll fails, the smith
+also restores the previous modifiers and seeded crafting position.
 The heading shows the materials available in this save. Every destructive
 choice shows a preview and defaults to Cancel. A sale lock still allows
 upgrading the item, but blocks salvage and extraction.
@@ -370,9 +1120,32 @@ Bulk salvage works across **both** weapon and accessory bags, regardless of
 inventory filters. Pick the highest rarity to include, up to Rare. It skips
 equipped items, favourites, locked gear and anything used by a saved team.
 The same protections apply to individual salvage and extraction.
+The blacksmith lists eligible items four at a time. Select a row to
+toggle it: `[x]` means salvage, `[ ]` means keep. The count, scrap payout
+and exclusions update immediately. Next cycles through the pages without
+resetting your choices. The last page offers a separate confirmation
+only when something is selected. Cancel leaves both bags unchanged.
 If a quoted piece changes before you confirm, reopen the blacksmith menu
 for a fresh quote. The forge skips ambiguous duplicate inventory entries
 and checks that the full batch payout fits before removing any gear.
+
+**Battle batch rules (0.45.0)** — open **Inventory → Sort gear → Auto
+favourites → Bulk salvage**. Enable the first row, choose the highest
+rarity to include (Common, Magic or Rare), and set the best-roll cutoff.
+Return and choose **Apply to all saves**. Alternatively, set `BattleBatch`,
+`SalvageThrough` and `KeepRollPercent` under `[Loot]`. The defaults are
+`false`, `Common` and `105`. Auto-favourites and notices need not be enabled.
+
+Only newly awarded battle gear with every roll **below** the cutoff is
+preselected. Set pieces, fixed damage reduction, starred, pinned, locked,
+worn and reserved gear are excluded. Review the item count, total scrap
+and excluded count. Select a drop to see its stats, then **Keep this item**
+to uncheck it or **Include in salvage** to restore it. Next cycles pages
+without losing your choices. **Keep all** is the default. Only checked
+items count toward the scrap payout, and the final page offers a separate
+confirmation only if at least one is checked. A changed offer cancels
+the batch before any gear is removed.
+This option takes precedence over single-item battle salvage.
 
 **Quick salvage after battle (0.31.0)** — set `BattleSalvage = true` under
 `[Gameplay]` in the plugin config and restart. It is off by default. After
@@ -399,6 +1172,31 @@ If there are no eligible drops, combat continues without an extra prompt.
   This counts as a reroll without advancing the random seed. From Common to
   Legendary, the price is 4/6/8/10/12 scrap. Epic also requires one Arcane
   Essence, and Legendary requires one Legendary Essence.
+- **Reforge** unlocks after the final Abandoned Tower event. Choose a new
+  family of the same equipment type at the forge for 20 scrap, 2 Arcane
+  Essence and 1 Legendary Essence. The preview shows the old and new fixed
+  bonus and the resulting stats. The name, icon and future roll preferences
+  follow the new family. Existing roll percentages, item level, rarity, set,
+  power, Echo and loadout references stay intact. Older gear without a fixed
+  bonus starts using the normal fixed-bonus stat budget when reforged.
+- **Gem** (after the final Tower event): an Epic or Legendary piece can
+  hold one gem. Choose health, mana, mana regeneration, critical chance,
+  physical defense or magical defense. The bonus is 15% of a standard
+  roll at that item's level. The forge uses a loose gem first, otherwise
+  making one costs 15 scrap and 2 Arcane Essence. Choose None to remove
+  it for free. Removing or replacing returns the previous gem to this
+  save's forge. Remove it before selling or destroying the item.
+- **Disenchant** (postgame): sacrifice one unprotected Rare or better
+  spare to store one chosen utility modifier. This destroys the donor
+  without salvage or Legendary power extraction. Weapon-only stats, flat
+  damage reduction and previously applied enchantments can't be recovered.
+  If the game reports a removal error or leaves a partial inventory change,
+  the forge restores the equipment rows and quantities instead of granting
+  the modifier. This handles in-session errors, not a game crash.
+- **Enchant** (postgame): spend one stored modifier, 10 scrap and 1 Arcane
+  Essence to add 10% of a standard roll at the recipient's level to an Epic
+  or Legendary piece. Donor roll quality doesn't transfer. Each piece
+  has one enchantment; replacing it consumes the old one.
 - **Upgrade previews:** Temper shows the chosen modifier before and after;
   Empower lists every modifier. These are item values, before wearer bonuses.
   Equal numbers mean the displayed value stays the same, even if the roll
@@ -421,16 +1219,29 @@ If there are no eligible drops, combat continues without an extra prompt.
 - Ordinary equipment acquired from combat, chests, reward items, scripts, or
   shops is replaced with generated equipment. Relics are preserved for
   compatibility with Relics of Chaos.
+- Chest gear uses the area's level and rolls between 95% and 115%.
+  A multi-piece chest generates a separate item for each copy. The popup
+  shows the first piece. Reward boxes use the highest roster level and
+  roll between 90% and 115%, with equal weights for all four sets wherever
+  you open the box. These ranges affect scalable modifiers only. Rarity
+  gates, native box contents, eggs and guaranteed materials stay unchanged.
 - Unequipping, swapping gear and switching or optimizing saved teams return
   owned equipment to inventory without generating a new item.
 - Normal wild victories have a 10% chance of one extra piece of gear.
   The roll is separate from native rewards, crafting and shop stock. One
-  species is chosen uniformly among distinct opponents. For Catzerker
-  (Katana/Claws, critical chance), Frosty (Staff/Bracelet, shielding) or
-  Rocky (Helmet/Vital Ring, physical defense), 3 in 4 selections use
-  available preferred bases. Other rolls use the unrestricted equipment
+  species is chosen uniformly among distinct opponents. Three out of four
+  selections use available preferred bases. The other rolls use the unrestricted equipment
   pool. The preferred modifier gets extra weight but must be legal for
   the slot. The usual regional set weights apply.
+  As of 0.54.0 the original 18 species keep their individual preferences,
+  such as Frosty's Scepter/Bracelet and shielding. Other species use
+  their first listed non-empty monster type. For example, a Dragon
+  favours Katana/Scepter and first-hit damage, while a Nature monster
+  favours Harp/Vital Ring and healing. A second type doesn't add a
+  second roll. The index describes preferences, not guaranteed spawns:
+  only eligible normal fights can award this bonus. Unknown species
+  without a matching type use the unrestricted pool. Existing items and
+  merchant stock are unchanged; future seeded hunts can differ.
   Check their last unlocked lore page for hunting hints. The Rare+ figure
   is conditional on receiving gear at the displayed example level. Actual
   drops use the encounter level and respect the current story gate.
@@ -480,7 +1291,10 @@ If there are no eligible drops, combat continues without an extra prompt.
   appears as just the total. Coupon offers skip this gold calculation.
   Coupon gear adds one coupon per tier above Common. If stock refreshes
   or the roll, currency or amount changes during checkout, confirmation
-  closes without payment. Select the current offer to buy it. Resale uses the
+  closes without payment. Select the current offer to buy it. The merchant
+  checks the gold or Arena coupon debit and the delivered bag row before
+  marking an offer sold. An interrupted delivery restores the bag and payment
+  and leaves the offer available. Resale uses the
   game's normal payout. Each sale quote is valid once for that merchant
   and that exact piece. If the gear or price changes, reopen the quote.
 - Combat equipment uses the encounter or enemy level. Chests and scripted
@@ -824,7 +1638,7 @@ one of two Eternal Flame pieces with a second Frozen Guardian piece trades
 doesn't add a message. The preview doesn't move any items.
 
 Of the set items found in a favoured region, two thirds belong to its local
-set. Each other set gets one ninth. Vendors and unlisted areas have equal
+set. Each other set gets one ninth. Vendors, reward boxes and unlisted areas have equal
 odds for all four. Existing items keep their sets. As of 0.30.0, Sun Palace,
 Horizon Beach and Blob Burg favor Dawnkeeper. Back up the paired saves
 before upgrading; older plugins do not recognize the new set ID.
@@ -845,6 +1659,23 @@ power budget among one to five independently rolled modifiers; Legendary
 powers sit above that budget. A hybrid weapon applies 70% of the normal
 weapon-offense curve to both Attack and Magic.
 
+**Weapon scaling (0.53.0)** — The local game reported median values of
+35, 55, 85, 120, 170 and 240 for the stronger of Attack and Magic on
+non-relic weapon families at base through +5. The strongest +5 measured
+320. These are comparison points, not unlock levels.
+
+| Item level | 1 | 8 | 16 | 24 | 32 | 42 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base offense | 25 | 60 | 95 | 135 | 190 | 300 |
+| Specialist with inherent trait, 100% roll | 22 | 54 | 86 | 122 | 171 | 270 |
+
+Values interpolate between the listed levels. The family trait reserves
+10% of the offensive roll. A level-42 hybrid at 100% with that trait gives
+189 Attack and 189 Magic. Item level 1 is unchanged. Existing weapons
+use the new curve when loaded, keeping the same level, profile and roll
+quality. Older weapons without a trait use the full base value. Accessories
+cannot roll any of the three offense profiles.
+
 The percentage-effect modifiers use these unrolled level endpoints. Their
 normal 85%-115% roll quality is then applied, except Damage Reduction, which
 always remains exactly 5%:
@@ -861,11 +1692,20 @@ always remains exactly 5%:
 | Dodge Chance | 1% | 3.5% | Applies to remaining hit chance, not as flat percentage points |
 | First Hit Damage | 4% | 15% | Weapon-only; first hit per target in the action queue |
 | Non-Critical Damage | 2.5% | 9% | Weapon-only; no bonus on critical hits |
+| General Damage | 1.5% | 5% | Weapons and accessories; physical and magical hits, including crits |
 | Maximum Mana | 3% | 8% | Half strength in the offhand |
 | Healing Received | 4% | 10% | Applies to incoming healing |
 | Shield Received | 4% | 10% | Applies to incoming shields |
 | Debuff Resistance | 2.5% | 7% | Reduces the remaining debuff probability |
 | Crit Resistance | 1% | 3.5% | Subtracts percentage points from incoming crit chance |
+
+General Damage uses the game's damage multiplier. Two +5% accessories give
+10.25% more hit damage together. An offhand weapon contributes half its roll.
+A Relic Echo's damage bonus adds to the roll on that same item. Healing and
+periodic damage have separate modifiers. Flat Attack and Magic stay weapon-only.
+
+Version 0.64.0 preserves existing saved rolls, but newly generated items can
+differ for the same seed. Don't downgrade a save containing General Damage.
 
 DOT power deliberately excludes Shock because Shock is a debuff/resource
 interaction rather than a periodic damage trigger in this game. Applying DOT
@@ -894,7 +1734,9 @@ Run:
 
 The script builds `src/MonsterSanctuaryMod/MonsterSanctuaryMod.csproj` in
 Release mode for the game's Mono-compatible .NET Framework runtime and copies
-`MonsterSanctuaryMod.dll` to `BepInEx/plugins`.
+`MonsterSanctuaryMod.dll` to `BepInEx/plugins`. It checks for a running
+game or pending Steam launch before copying and verifies the installed
+file against the build. Use `-BuildOnly` to skip installation entirely.
 
 If local PowerShell policy prevents scripts from running, build directly:
 
@@ -908,20 +1750,48 @@ item generation or save-load behavior.
 
 ## Offline regression batch
 
-From the repository root, run these commands in PowerShell. They do not
-deploy a plugin or start Steam. The transfer test uses temporary files.
+From the repository root, run `.\scripts\test-offline.ps1` after restoring
+the project once. It builds without installing, runs the checks below plus
+tank metrics and battle support sequentially, and checks that the Release
+DLL stays unchanged. Add `-IncludeTrialProfiles` if you have the local
+skill catalog from a game run. An offline pass is not a runtime pass.
+To diagnose individual suites, use the commands below. The transfer test
+uses temporary files.
 
 ```powershell
 dotnet build src/MonsterSanctuaryMod/MonsterSanctuaryMod.csproj -c Release --no-restore
 .\scripts\test-vendor.ps1
 .\scripts\test-battle-salvage.ps1
+.\scripts\test-bag-snapshot.ps1
 .\scripts\test-powers.ps1
 .\scripts\test-journal.ps1
 .\scripts\test-gear-prices.ps1
 .\scripts\test-gear-sets.ps1
 .\scripts\test-gear-save.ps1
 .\scripts\test-menu-evidence.ps1
+.\scripts\test-steam-launch.ps1
 ```
+
+The bag snapshot check uses temporary managed inventory rows from the
+local game assembly to test rollback without touching saves. It verifies
+row identity, order, quantity, variation and item references. It does not
+run Unity inventory callbacks; those need the in-game interruption tests.
+
+The gear set script checks slot rounding against the installed Unity math
+library without starting Steam. It supplies test multipliers; the in-game
+suite separately compares the preview with `Equipment.CalculateMonsterStats`
+on a disposable wearer.
+
+The menu and paired battle runners check for an existing game process and
+recent Steam launch events for Monster Sanctuary before starting a test.
+To check manually, run `. .\scripts\steam-launch.ps1` then
+`Get-RgmLaunchState`. `AwaitingConfirmation` means Steam last reported a
+prompt, not that it is visible. After eight minutes without an outcome,
+`UnresolvedRequest` still prevents overlapping launches. If there is no
+dialog, fully exit Steam and reopen it when convenient. `HandedOff`
+only means Steam completed its launch task, not that tests passed.
+An unavailable log yields `Unknown`. Review-only and planning runs do not
+need Steam.
 
 The vendor test loads synthetic RGM8 stock, buys one offer, reloads through
 RGM9 and RGM10 and checks that the remaining offer keeps its price. It calls restock
@@ -942,14 +1812,324 @@ named with the version and a prefix of the archive hash. Only the plugin,
 this guide, the transfer script and their checksums are included. Nothing
 is published automatically.
 
+## Paired combat trials
+
+With the current DLL installed and the game closed, use
+`.\scripts\test-paired-battles.ps1 -Team poison -Seed 137 -Slot 6`.
+Use `-Team charge`, `-Team chill`, `-Team sorcery`, `-Team burn`, `-Team slime`, `-Team reptile`, `-Team aquatic`, `-Team goblin`, `-Team shock`, `-Team regen`, `-Team critical`, `-Team age`, `-Team blind` or `-Team dragon` for other lineups. For a legacy slot, supply
+`-Practice story-<id>` instead, naming a completed local test directory
+whose sandbox contains a fingerprinted save pair. The runner does not
+accept unverified legacy gear files.
+
+For a gear-only seed sweep use the same `-BattleSeed 137` and region
+with different `-Seed` values (137, 5731 and 12007 have stat snapshots).
+For example, `-Team sorcery -Region Underworld -Seed 5731 -BattleSeed 137`
+draws new gear but keeps the encounter selection and per-action random
+seeds fixed. Different equipment can still change targeting, action order
+and which effects consume random numbers. Without `-BattleSeed`, the
+battle uses `-Seed` as before. Both seeds must match within each pair.
+Pass the run IDs for multiple pairs from one build to
+`scripts/test-battle-actors.ps1 -Runs` to check the totals independently.
+For repeated vanilla controls with the same team, region and battle seed,
+the check requires identical input saves and byte-identical combat logs.
+Investigate any drift before treating differences as gear effects.
+Use `scripts/compare-gear-seeds.ps1 -Runs <ids> -Rounds 3` for two or
+more vanilla/campaign pairs on one build. The report checks replay
+consistency, then shows the range and median percentage change in enemy
+HP removed over the fixed window. In `samples`, positive `allyDelta`
+means the randomized team lost more HP. Outcomes and mana shortages
+are for entire fights. A repeated opponent is not a new matchup.
+
+After an interruption, first check that the game and any pending Steam
+launch have finished. Repeat the same team, seed, region and variant list
+with `-ResumeFrom story-<id1>,story-<id2>` instead of `-Slot` or `-Practice`.
+List only completed runs. The runner verifies their combat records and
+installed build, then launches only missing variants from the original
+pre-battle save bundle. A changed build needs a fresh comparison.
+Add `-VerifyOnly` to check which variants can be reused without starting
+Steam or touching a save.
+
+Use `-Region Underworld` to change the opposing lineup independently
+of the equipment rolls. Other options are AncientWoods, SunPalace,
+HorizonBeach, MagmaChamber, MysticalWorkshop, AbandonedTower and
+ForgottenWorld. The default Control keeps Blob, Magmapillar and Vaero.
+The regional tests select a normal three-monster formation from local
+map data in scene-name order. Consecutive positive seeds cycle through
+the formations. Both sides of a comparison use the same source room
+and level 42 opponents in the same Mountain Path practice arena.
+This tests regional opponents, not traversal, room scripts or native
+level scaling. The result includes the source region and room.
+
+Each variant starts a separate muted batch process, stages a fresh copy,
+and replaces the practice party only in that process. The bot selects
+skills from the combat menu, confirms targets and records the game's win
+or loss. Look under `BepInEx/config/menu-review/story-<id>` for
+`steps.log` (including fallback actions) and `result.csv`.
+Damage columns count direct post-hit callbacks, not poison ticks.
+For actual health lost, compare `enemyLoss` and `allyLoss`. These sum
+downward HP changes after shields and exclude overkill. Healing isn't
+subtracted; killing a healed target can cost more than its starting HP.
+`enemyTicks` and `allyTicks` are the subset during poison, burn, congeal
+and bleed processing. Don't add these to the loss totals. The one-shot
+columns count a drop from full HP to zero in a single health change,
+not an entire multi-hit move. The comparison script recomputes these
+columns from the HP events in each run's log.
+`hpPerAction` divides total enemy HP removed, including ticks, by player
+decisions. It is not a direct skill damage estimate. `sharedEnemyLoss`
+counts enemy HP removed over the same opening rounds for every variant
+in a group. `sharedRounds` excludes the shortest run's final round,
+which can end before all monsters act. Zero shared rounds means there
+is no full-round comparison.
+Pass `-Breakdown` to the comparison script for HP lost by source over
+these shared rounds. Poison, burn, congeal and bleed are tracked separately.
+Other losses are grouped by the selected action until the next logged
+combat phase, or marked Other outside that window. These windows may
+include triggered effects. Event counts measure HP decreases, not casts,
+debuff applications or hits absorbed entirely by shields.
+Use `-Stacks` for peak status depth per living monster and the count of
+monster snapshots containing each status during shared rounds. Snapshots
+are taken just before each player decision, not on application. They
+miss short-lived effects between decisions and don't measure proc rates.
+Use `-Durability` instead to place both team EHP totals next to enemy
+HP removed over shared rounds and the whole fight. This requires the
+same build's passing stat trials and a matching seed, variant, species
+and starting HP. Team EHP is the sum of three neutral estimates, not
+a shared health pool or a prediction of which monster gets targeted.
+For a five-style batch, `-TankTarget` compares defense to offense. For
+three-style experiments it returns each available alternative (defense,
+mixed or fortified) separately against the same offensive reference.
+With `-Variants offense,defense,fortified`, the fortified row also shows
+`costVsDefensePct` against the same items without marks. This is a
+whole-team outcome including changes to healing decisions and targeting,
+not the isolated hit multiplier. A missing or zero-damage defense control
+leaves this field blank.
+It checks for 90–100% more physical and magical EHP and 30–40% less
+enemy HP removed over the shared rounds. Negative cost means the tank
+did more damage. These are experimental goals, not enforced stats.
+`offensePressure` and `tankPressure` add enemy HP removed to shield
+lost during hits. `pressureCostPct` compares those totals, while
+`markPressureCostPct` compares the marked outfit to its unmarked control.
+Positive `enemyAbsorbedDelta` means the tank removed more shield.
+These are observed losses, not raw damage before mitigation. A zero
+offensive HP baseline leaves the HP cost and target check blank, even
+when the shield data allows a pressure comparison. Missing shield
+records leave the corresponding pressure fields blank.
+`offenseTickPressure` and `tankTickPressure` include both shield and HP
+lost to logged Poison, Burn, Congeal and Bleed ticks. Subtract these
+from total pressure for everything else, including procs. Compare each
+component against offense with `tickPressureCostPct` and
+`nonTickPressureCostPct`. A positive cost means less damage; a component
+with no baseline has no percentage. These are shared-round totals, not
+damage per hit or a measure of how much a single modifier contributes.
+`tickDelta` is the difference in HP removed by logged Poison, Burn,
+Congeal and Bleed ticks (positive favors the tank). `nonTickCostPct`
+excludes those events from both totals. It is blank when the offensive
+control has no other damage. Other procs can still contribute.
+For a four-mark trial, include its unmarked control (defense for the
+guard rates and fortified, Bulwark for Bastion). `-TankTarget` then
+reports `markTickCostPct`, `markNonTickCostPct`, `markShieldCostPct` and
+`markHealingCostPct` against those same items. Blank means no matching
+control or zero baseline. In scaled rival matches it verifies the skills,
+gear and 0.64 starting damage factor on each marked wearer. The AI can
+change its decisions, so these observed costs need not equal 36%.
+Use `scripts/test-balance-trials.ps1 -TankCoverage` to screen level 42
+teams before launching battles. Each percentage compares summed team
+EHP against offense for the same gear seed. The report shows the median
+and range across three seeds; `bothInRange` counts seeds meeting both
+durability targets simultaneously. It does not measure damage output.
+Mixed is an intermediate control, not expected to reach the full target.
+Healing and shielding count actual gains, and lowMana counts decisions
+where the requested move cost more than the acting monster had.
+For equal windows, `sharedHpPerAction` divides enemy HP lost by all allied
+decisions, including buffs and healing. It includes `sharedEnemyTicks`
+(periodic HP loss). It is blank without an action. Use `-Actors` to see
+non-periodic losses during each monster's moves instead.
+Runs with different opponent signatures, timeouts, missing results or
+changed live saves fail validation. A loss is a valid observation.
+
+By default the vanilla control uses max-tier equipment against the level
+42 campaign profile. To compare selection strategies use
+`-Variants vanilla,campaign,offense,defense,balanced` or the shorter
+`-Variants vanilla,campaign,offense`. For the postgame comparison use
+`-Variants vanilla,campaign,tempered,crafted`. To test regional loot, use
+`-Variants vanilla,campaign,magma,underworld,palace,neutral`. This keeps
+the arena and opponents fixed; it doesn't sample native enemy groups
+from those regions. For a rarity sweep use
+`-Variants vanilla,common,magic,rare,epic,legendary`. For natural drops
+use `-Variants vanilla,first,best5`. The first-roll group takes
+the first item in each slot; best5 picks from the same first item plus
+four alternatives per slot. For builds that prioritize Attack or Magic,
+the bot prefers a matching weapon, then a hybrid, then the opposite type.
+Within a match tier it scores rarity and preferred modifiers, breaking
+ties by the sum of preferred roll percentages. Caraglow targets a living
+Brutus with Full Utility followed by Full Heal. These rules only affect test parties.
+
+To recheck a batch, pass all its printed folder names to
+`.\scripts\compare-battles.ps1 -Runs story-<id1>,story-<id2>`.
+The report checks build, input hashes, lineup, action counts and charge
+team healing target. It reports fallback actions separately from low mana:
+a move can also be unavailable because of cooldowns.
+`sharedEnemyLoss` and `sharedAllyLoss` count HP removed on each side over
+the same complete rounds, excluding the shortest fight's final round.
+They include periodic damage, exclude absorbed hits and do not subtract
+healing. A one-turn fight has no shared complete rounds to compare.
+When comparing several pairs, use `-Rounds 3` on both the aggregate report
+and the actor test to measure an identical three-round window. A pair
+without three complete rounds is rejected rather than silently shortened.
+Full-fight totals and outcomes still cover the whole fight.
+Use `-Rotation` to see each requested move, actual move and target alongside
+the actor's pre-action HP, shield, mana and effects. Seats start at zero;
+rounds start at one. Enemy effects are grouped by seat, not species, so two
+identical opponents can be tracked separately. Arcane Shield records the
+target's party seat as well as its name. The bot chooses the lowest
+(current HP + shield) / maximum HP among living active allies, breaking
+ties by lower current HP and then party order. This report includes the
+last partial round; `-Stacks` and `-Breakdown` use shared complete rounds.
+### Offline build matchups
+
+Use the isolated battle runner with `-Team regen -Rival critical -RivalVariant offense -Variants offense,defense,fortified`
+and the usual verified disposable input. Add `-VerifyOnly` to check the plan
+without launching the game. The rival stays fixed, in the Control arena.
+Use both sides vanilla or both randomized; the mode switch is global.
+This is not network play. The game AI controls the rival and the scripted
+rotation controls the first team. Swap sides for a second batch before
+interpreting a matchup. Inspect `rivalBuild` and `rivalMove` in the trace;
+the AI may choose different actions from the scripted rotation.
+The benchmark caps wild AI upgrades at trained action ranks. The report
+rejects actions absent from the rival's recorded action list, except
+DefaultAttack. Do not use 0.64.13 rival captures for balance decisions.
+
+To change only the defender's gear, supply `-ChangeRivalGearFrom <run>`
+to the paired runner with the original team, single attacking variant,
+rival and seeds, and a different `-RivalVariant`. Compare the original
+and new run names with `compare-battles.ps1 -Opening`. It checks the
+scripted loadout, rival skill lists, action order and targets. It includes
+round one even when it ends the fight. `defendersActing` counts distinct
+opposing seats starting actions, not survivors. HP losses include upkeep
+and can exceed starting HP after healing. `firstRoundLossPct` divides
+gross HP loss by the team's combined starting HP. `firstRoundNonTickLoss`
+excludes recorded Poison, Burn, Congeal and Bleed ticks; it isn't a
+measure of damage before mitigation. Crit counts use positive hit
+callbacks, not the number of attacks selected.
+
+For a two-sided gear comparison, use `-GearControlFrom <randomized-run>`
+instead. Keep the same teams and battle seed. Either set both variants
+to vanilla, or retain both randomized strategies and change `-Seed`.
+Specify `-BattleSeed` explicitly when changing gear seeds. Compare the
+captures with `compare-battles.ps1 -GearSweep -Runs <vanilla>,<roll1>,<roll2>`.
+From 0.64.15, level-42 rival trials apply the Keeper damage factor (0.32)
+to both teams. Check `keeperScale` before interpreting old results. This
+doesn't reproduce all Keeper rules and doesn't enable PvP.
+The report requires one vanilla control and at least one randomized run.
+It checks the skill lists, save, room, opening moves and targets, but
+allows different equipment on both sides. A difference here cannot be
+attributed solely to the attacking team. Use `-Opening` instead to hold
+attacking gear constant.
+
+To automatically reverse one completed rival fight, use
+`scripts/reverse-match.ps1 -Run <story-folder-name> -VerifyOnly` to
+inspect the plan. Omit `-VerifyOnly` to launch once using the same
+original save bundle and seeds, then print the side-by-side report.
+
+For manual reciprocal fights, run e.g. `-Team regen -Variants defense -Rival critical -RivalVariant offense`
+then `-Team critical -Variants offense -Rival regen -RivalVariant defense`
+with identical inputs and seeds. Pass the two run names to
+`compare-battles.ps1 -SwapSides -Runs <first>,<second>`. Results are from
+the first team's perspective in both rows. Wins use the full fight;
+HP and shield comparisons stop before the shortest fight's final round.
+`shieldRemoved` is the opposing team's shield loss during hits;
+`shieldLost` is the first team's, even when it plays second. The report
+checks the action lists and rolled gear across sides, not whether the AI
+and script play equally.
+The `sharedFalls` columns count transitions to zero HP in that same
+window. A revived monster can fall again. First-fall rounds use the
+whole fight, start at 1, and stay blank when no monster reached zero.
+They describe HP events, not permanent squad losses.
+When a match ends in round one, shared HP and fall counts are blank.
+`totalHpRemoved`, `totalHpLost`, `totalActions` and `totalFalls` cover
+the whole fight. `fullHpFalls` counts single HP events from full to zero.
+
+The stat-only `-GuardSelection` option on `test-balance-trials.ps1`
+compares defense, balanced, Bulwark and picking whichever of defense or
+balanced has the higher minimum physical/magical EHP per wearer. It models
+a 48% HP increase with fixed mitigation. Compare defense to Fortified and
+Bulwark to Bastion using the measured controls. `controlErrorEhp` reports
+the larger absolute error across physical and magical team EHP.
+Defense that scales with HP can invalidate the projection. No player
+gear is changed.
+
+From 0.64.18, `sharedAllyAbsorbed` and `sharedEnemyAbsorbed` sum the
+net decrease in shields during `Monster.Hit` calls over shared rounds.
+They exclude passive decay between hits. Whole-fight totals in
+`result.csv` are checked against the individual shield changes.
+These numbers are separate from shields gained and HP lost.
+`-Rotation` and `-Ramp` list enemy shield loss alongside HP loss for
+each action window. `-Actors` sums those values per seat. These fields
+exclude the four recognized damage-over-time triggers, not other procs.
+Use `compare-battles.ps1 -Runs <one-run> -ShieldLoss` for the
+round-by-round breakdown including the final, potentially partial round.
+Tick HP and tick shield losses are subsets of the corresponding totals,
+not additional damage. They track Poison, Burn, Congeal and Bleed callbacks
+on each side. Other losses can include procs or debuff-amplified attacks.
+
+Use `-Reserves` on paired runs to see both teams' living HP, total shields
+and number of shielded survivors before the first scripted decision in
+each round. `-Rounds 3` includes the first decision of round four as the
+endpoint. If a team dies before that decision, request a shorter window;
+the report won't invent an endpoint. Changes include upkeep and passive
+effects and do not measure absorbed damage. In rival fights, `-Durability`
+and `-Loadouts` also verify all equipped item descriptions against the
+corresponding native stat trials on both teams.
+
+Use `-Ramp` to pair each action with the acting monster's Age, number of
+distinct buffs, total buff stacks and enemy HP lost during that move.
+Compare the same move and target over shared rounds; this report cannot
+isolate the effect of Age from changing buffs, defenses or critical hits.
+Use `-Actors` on one capture to inspect a build or on paired runs to
+compare each party seat over the same
+complete rounds. Each entry lists actual moves, substitution count,
+minimum mana before a decision, and Sorcery stacks in move order. A zero
+means no Sorcery; an empty sequence means the monster never acted during
+the shared rounds. Damage counts HP lost during that seat's actions,
+not periodic ticks. Duplicate species have separate entries. Hit and crit
+counts use positive damage callbacks against the opposing side, including
+follow-ups. Spell counts are the subset marked Magical by the game.
+
+`supportActions` counts moves during which allies actually gained HP or
+shield. `pressureActions` counts moves with non-tick enemy HP or shield
+loss. `hybridActions` counts their overlap, not every move by a hybrid
+monster. Check both separate counts for builds that alternate jobs.
+Buffs without immediate gains and delayed poison damage won't register
+in these counts. Check `-Stacks` and `-Breakdown` for that context.
+The totals include triggered effects during each action, not necessarily
+caused by the actor. Team gains outside action windows appear on every
+seat as `teamHealingOutsideMoves` and `teamShieldingOutsideMoves`; count
+them once per fight. `-Ramp` and `-Rotation` show gains per action.
+Use `-Loadouts` for the matching level 42 stat trial, including individual
+physical and magical effective HP, mana regeneration and equipment rolls.
+The report checks the build, seed, team, variant and starting HP. These
+are pre-fight snapshots, not live buffed stats. `generalDamageRolls` lists
+random affix quality in basis points (10000 means a standard roll), not
+total damage bonuses from native gear, passives or powers. Both `-Rotation`
+and `-Loadouts` accept one completed run for troubleshooting.
+`enemyHpLostDuringMove` counts enemy HP removed during the action window,
+including follow-up hits but excluding tagged Poison, Burn, Congeal and
+Bleed ticks. It is not raw damage or a claim that every hit came from the
+selected skill.
+
 ## Runtime check
 
 With the game closed, build the plugin and run once from the game directory:
 
 ```powershell
 .\scripts\build.ps1
-& '.\Monster Sanctuary.exe' -batchmode -rgmSelfTest -logFile rgm-test.log
+& '.\Monster Sanctuary.exe' -batchmode -nographics -noaudio -rgmSelfTest -logFile rgm-test.log
 ```
+
+Batch launches request no graphics device. Once loaded, the plugin
+paces batch updates at about 20 FPS, requests below-normal process
+priority and mutes Unity's listener in the test process. This does not
+change Windows audio, saved game volume or graphical review sessions.
 
 The game exits after the checks. Verify a **fresh timestamp**, the expected
 mod version and `PASS` in `BepInEx/config/gear-self-test.log`. A stale result
@@ -1103,9 +2283,9 @@ Use a disposable save until the mode has completed repeated runtime testing.
 Back up before changing versions: builds before 0.11.0 cannot read gear
 with the five new modifiers. Existing rolls are preserved, but the expanded
 pool changes future seeded drops and rerolls compared with older builds.
-The `RGM11` sidecar keeps mod data outside the game's binary save
-schema. It reads `RGM1` through `RGM10` without assigning fixed traits to
+The `RGM15` sidecar keeps mod data outside the game's binary save
+schema. It reads `RGM1` through `RGM14` without assigning fixed traits to
 older items. Back up both files before upgrading. Earlier builds cannot
-read `RGM11`. Generated
+read `RGM15`. Generated
 equipment still participates in inventory, equipment, upgrade, and save-load
 flows that need in-game validation on the installed build.

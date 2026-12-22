@@ -23,7 +23,7 @@ internal static class GearGenerator
             .Where(p => p != LegendaryEffect.None && PoolOf(p) == pool).ToArray()).ToArray();
 
     internal static Equipment? GeneratePrize(int level, GearRarity rarity, bool arena, int arenaGain = 0, int trialTier = 0,
-        LegendaryEffect focus = LegendaryEffect.None)
+        LegendaryEffect focus = LegendaryEffect.None, bool keeper = false)
     {
         var world = GameController.Instance?.WorldData;
         if (world == null) return null;
@@ -32,7 +32,7 @@ internal static class GearGenerator
         var random = GearSeed.Next(RollStream.Prize);
         if (GearSeed.Enabled) pool.Sort((a, b) => a.ID.CompareTo(b.ID));
         var power = LegendaryEffect.None;
-        if (rarity == GearRarity.Legendary)
+        if (!keeper && rarity == GearRarity.Legendary)
             power = arena ? ArenaMilestones.Pick(random, Powers[(int)PowerPool.Arena], arenaGain, GearJournal.Current)
                 : ChampionFocus.Pick(random, trialTier, focus);
         var gear = Generate(pool[random.Next(pool.Count)], level, GearSource.Combat, rarity, power, random,
@@ -42,7 +42,7 @@ internal static class GearGenerator
 
     internal static Equipment Generate(Equipment original, int itemLevel, GearSource source,
         GearRarity? prize = null, LegendaryEffect prizePower = LegendaryEffect.None, System.Random? prizeRandom = null,
-        int arenaGain = 0, int trialTier = 0, GearAffix? preference = null)
+        int arenaGain = 0, int trialTier = 0, GearAffix? preference = null, string? practiceScene = null)
     {
         if (GearRegistry.IsGenerated(original) || original.IsRelic)
         {
@@ -62,6 +62,10 @@ internal static class GearGenerator
         var sourceItem = original.GetBaseEquipment() ?? original;
         var affixes = RollAffixes(template.Type == Equipment.EquipmentType.Weapon, rarity, random, sourceItem.name, preference);
         var minimum = trialTier > 0 ? ChampionTrials.MinimumRoll(trialTier) : ArenaMilestones.MinimumRoll(arenaGain, rarity);
+        // Improve consistency, not rarity. Containers still respect all story
+        // gates and cannot roll stronger maximum stats than other sources.
+        if (source == GearSource.Chest) minimum = 9500;
+        if (source == GearSource.RewardBox) minimum = 9000;
         var rolls = affixes.Select(_ => random.Next(minimum, 11501)).ToList();
         var legendary = rarity == GearRarity.Legendary
             ? prizePower != LegendaryEffect.None ? prizePower : RollLegendaryEffect(random)
@@ -80,8 +84,11 @@ internal static class GearGenerator
             affixes,
             rolls);
         record.Implicit = GearFamilies.Inherent(sourceItem.name, template.Type == Equipment.EquipmentType.Weapon);
-        record.AwaitingDelivery = LootFilter.Current != null && source != GearSource.Migration && source != GearSource.Vendor;
-        record.Set = GearSets.Roll(rarity, source, GameController.Instance?.CurrentSceneName, random);
+        record.AwaitingDelivery = (LootFilter.Current != null || DropNotices.Enabled) &&
+            source != GearSource.Migration && source != GearSource.Vendor;
+        var scene = GearRegistry.TestDirectory != null && practiceScene != null
+            ? practiceScene : GameController.Instance?.CurrentSceneName;
+        record.Set = GearSets.Roll(rarity, source, scene, random);
         var generated = GearRegistry.GetOrCreateEquipment(record.Id);
         if (generated == null)
         {
@@ -588,7 +595,7 @@ internal static class GearGenerator
         affix == GearAffix.Magic ||
         affix == GearAffix.HybridOffense;
 
-    private static bool IsAllowedForEquipment(GearAffix affix, bool weapon) =>
+    internal static bool IsAllowedForEquipment(GearAffix affix, bool weapon) =>
         weapon || (!IsOffensiveAffix(affix) && affix is not (GearAffix.DamageOverTime or GearAffix.Lifesteal
             or GearAffix.FirstHitDamage or GearAffix.NonCritDamage));
 

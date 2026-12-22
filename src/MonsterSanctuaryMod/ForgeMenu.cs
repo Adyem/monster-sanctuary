@@ -24,6 +24,9 @@ internal static partial class UpgradeInteraction
 
     private static void OpenForge(Equipment item, GearRecord record)
     {
+        var options = new[] { Text.Temper, Text.Level, Text.Single, Text.Bulk, Text.Extract, Text.Imprint, Text.Target }.ToList();
+        if (GearForge.Postgame) options.AddRange(new[] { Text.Reforge, Text.Gem, Text.Disenchant, Text.Enchant });
+        options.Add(Text.Cancel);
         OpenChoice(GearForge.Balance.ToString(), index =>
         {
             switch (index)
@@ -51,7 +54,7 @@ internal static partial class UpgradeInteraction
                     OpenChoice(Text.Bags, rank =>
                     {
                         if (rank < 0 || rank > 2) { Finish(); return; }
-                        ConfirmSalvage(GearForge.Eligible((GearRarity)rank).ToArray(), false);
+                        ReviewSalvage((GearRarity)rank);
                     }, SalvageChoices());
                     break;
                 case 4:
@@ -68,9 +71,17 @@ internal static partial class UpgradeInteraction
                 case 6:
                     ChooseModifier(item, record);
                     break;
+                case 7 when index < options.Count - 1:
+                    ChooseFamily(item, record, 0);
+                    break;
+                case 8:
+                case 9:
+                case 10:
+                    ChooseAugment(item, record, index, 0);
+                    break;
                 default: Finish(); break;
             }
-        }, Text.Temper, Text.Level, Text.Single, Text.Bulk, Text.Extract, Text.Imprint, Text.Target, Text.Cancel);
+        }, options.ToArray());
     }
 
     private static void ChooseSet(Equipment item, GearRecord record)
@@ -226,14 +237,63 @@ internal static partial class UpgradeInteraction
                 !GearRegistry.TryGetRecord(item, out var current) || current != original ||
                 GearRegistry.SerializeRecord(current) != snapshot) { ForgeMessage(Text.Changed); return; }
             if (!apply()) { ForgeMessage(Text.Failed); return; }
-            RecalculateOwners(item);
+            var returned = ReturnIncompatible(item);
+            if (!returned) RecalculateOwners(item);
             PlayUpgradeSound();
-            RefreshMenu();
-            ForgeMessage($"{summary}\n{Text.Remaining}: {GearForge.Balance}");
+            RefreshMenu(returned ? item : null);
+            ForgeMessage($"{summary}\n{Text.Remaining}: {GearForge.Balance}" + (returned ? "\n" + Text.Returned : ""));
         }, new[] { Text.Cancel, $"{Text.Spend}: {cost}" }.Concat(changes).ToArray());
         if (changes.Length > 0 && MultiChoicePopup.Instance.IsOpen)
             foreach (var row in MultiChoicePopup.Instance.MenuList.Lists.SelectMany(group => group).Skip(2).Take(changes.Length))
                 row.SetDisabled(true);
+    }
+
+    private static void ReviewSalvage(GearRarity through)
+    {
+        var items = GearForge.Eligible(through).ToArray();
+        if (items.Length == 0) { ForgeMessage(Text.Protected); return; }
+        var bag = PlayerController.Instance.Inventory;
+        var total = bag.Weapons.Concat(bag.Accessories).Count(entry =>
+            GearRegistry.TryGetRecord(entry?.Item as Equipment, out var r) && r.Rarity <= through);
+        var snapshots = items.Select(item => GearRegistry.TryGetRecord(item, out var r)
+            ? GearRegistry.SerializeRecord(r) : null).ToArray();
+        var review = new BatchReview(items.Length);
+        var owner = _menu;
+        void Page()
+        {
+            var batch = review.SelectedIndices().Select(i => items[i]).ToArray();
+            var payout = GearForge.Returns(batch);
+            var labels = new System.Collections.Generic.List<string> { Text.Cancel };
+            for (var i = review.Offset; i < review.End; i++)
+            {
+                if (!GearRegistry.TryGetRecord(items[i], out var record)) { ForgeMessage(Text.Changed); return; }
+                labels.Add($"{(review.Includes(i) ? "[x]" : "[ ]")} {items[i].GetName()}  {GearRegistry.TooltipHeader(record)}");
+            }
+            if (review.Paged) labels.Add($"{Text.Next} ({review.Offset / BatchReview.Size + 1}/{(items.Length - 1) / BatchReview.Size + 1})");
+            if (review.CanConfirm) labels.Add($"{Text.Bulk} -> {payout}");
+            labels.Add(InventoryText.Current.Close);
+            OpenChoice($"{batch.Length} -> {payout} | {Text.Excluded}: {total - batch.Length}", choice =>
+            {
+                if (choice <= 0 || choice >= labels.Count - 1 || owner == null || _menu != owner ||
+                    !RandomizedModeState.Active || PlayerController.Instance?.Inventory != bag) { Finish(); return; }
+                switch (review.Choose(choice))
+                {
+                    case BatchReview.Action.Review: Page(); return;
+                    case BatchReview.Action.Confirm: break;
+                    default: Finish(); return;
+                }
+                var eligible = new System.Collections.Generic.HashSet<Equipment>(GearForge.Eligible(through));
+                if (items.Where((item, i) => review.Includes(i) && (!eligible.Contains(item) ||
+                    !GearRegistry.TryGetRecord(item, out var current) ||
+                    GearRegistry.SerializeRecord(current) != snapshots[i])).Any())
+                {
+                    ForgeMessage(Text.Changed);
+                    return;
+                }
+                ConfirmSalvage(batch, false);
+            }, labels.ToArray());
+        }
+        Page();
     }
 
     private static void ConfirmSalvage(Equipment[] items, bool extract)
@@ -249,11 +309,8 @@ internal static partial class UpgradeInteraction
             ? GearForge.PowerName(record.LegendaryEffect)
             : GearForge.Returns(items).ToString();
         var title = items.Length == 1 ? $"{Text.Destroy}: {items[0].GetName()}?" : $"{Text.Destroy}? {Text.Count}: {items.Length}";
-        var answered = false;
         OpenChoice(title, selection =>
         {
-            if (answered) return;
-            answered = true;
             if (selection != 1) { Finish(); return; }
             if (items.Where((item, index) => !GearRegistry.TryGetRecord(item, out var current) ||
                     GearRegistry.SerializeRecord(current) != snapshots[index]).Any() ||

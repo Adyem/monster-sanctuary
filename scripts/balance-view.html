@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Randomized Gear | Battle balance</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#eef3f6;color:#15354a;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+header{background:#102e42;color:white;padding:28px 5%}header strong{color:#7edbcc;letter-spacing:2px;font-size:12px}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(24px,4vw,36px)}h2{font-size:19px}main{max-width:1520px;margin:auto;padding:20px 4%}
+nav,.cols{display:flex;flex-wrap:wrap;gap:14px}nav{align-items:end}label{font-size:13px;font-weight:600}
+select,button{display:block;font:inherit;color:inherit;background:white;padding:9px;border:1px solid #b2c4cd;border-radius:6px;max-width:250px;cursor:pointer}
+button{background:#144b60;color:white}section{margin:16px 0;background:white;border-radius:12px;padding:20px;overflow:auto;box-shadow:0 2px 6px #16334809}
+.cols section{flex:1 1 300px;min-width:0;margin:0}table{width:100%;border-spacing:3px;text-align:right;font-size:14px}td,th{padding:9px;white-space:nowrap}th{background:#e8eff3;text-align:center}td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:#f1f6f7}
+small{display:block;font-size:12px}p,small{color:#526578}header p{color:#c3d7e3}.bar{height:13px;background:#e5edf1;border-radius:3px;overflow:hidden;margin:5px 0 11px}.bar i{display:block;height:100%;background:#137b76}.pair{display:flex;justify-content:space-between;gap:16px}b{color:#98420a}summary{cursor:pointer;font-weight:bold}
+</style>
+<header><strong>MONSTER SANCTUARY / RANDOMIZED GEAR</strong><h1>Battle balance</h1><p id="subtitle"></p></header>
+<main><nav id="controls"></nav><div id="view" aria-live="polite"></div></main>
+<script>
+const data=__SUITE__
+const controls=document.querySelector('#controls'),view=document.querySelector('#view')
+const unique=a=>[...new Set(a)], group=(rows,key)=>Object.groupBy(rows,key)
+const names={plainage:'Unshifted aging',plaincrit:'Neutral Blade Widow',peakguard:'Peak guard',peakhybrid:'Peak hybrid',Wild:'Wild encounters','6v6':'Keeper 6v6','3v3':'Practice 3v3'}
+const name=s=>names[s]||String(s).replace(/([a-z])([A-Z])/g,'$1 $2').replaceAll('+',' + ').replace(/\b[a-z]/g,x=>x.toUpperCase())
+const actor=(t,g)=>name(t)+' / '+name(g)
+const pct=(w,n)=>n?(100*w/n).toFixed(1)+'%':'—'
+const bar=(w,n)=>'<div class="bar"><i style="width:'+pct(w,n)+'"></i></div>'
+const won=r=>r.outcome==='win'
+const table=(head,body)=>'<table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+const filters={}
+for(const key of ['Sample','Mode','Version','Response AI','Speed','Gear seed','Team','Gear','Region','Battle seed']){
+ const label=document.createElement('label')
+ label.textContent=key
+ const input=filters[key]=document.createElement('select')
+ label.append(input);controls.append(label)
+ input.onchange=()=>render(key)
+}
+const reset=document.createElement('button')
+reset.textContent='Reset filters';reset.onclick=()=>render('Sample',true);controls.append(reset)
+document.querySelector('#subtitle').textContent=data.version+' installed  /  '+data.fights.length+' completed battles across all builds'
+function render(change,clear=false){
+ let rows=data.fights,renew=clear
+ function choose(key,get,all=false){
+   const menu=filters[key],old=menu.value,items=unique(rows.flatMap(get).filter(v=>v!=null).map(String))
+   if(all)items.unshift('All')
+   menu.replaceChildren(...items.map(v=>new Option(name(v),v)))
+   if(!renew&&items.includes(old))menu.value=old
+   if(change===key)renew=true
+   if(menu.value!=='All')rows=rows.filter(r=>[get(r)].flat().map(String).includes(menu.value))
+ }
+ choose('Sample',r=>r.scope)
+ choose('Mode',r=>r.mode)
+ choose('Version',r=>r.build)
+ choose('Response AI',r=>r.policy)
+ choose('Speed',r=>r.speed)
+ choose('Gear seed',r=>r.gearSeed)
+ const wild=filters.Mode.value==='Wild'
+ choose('Team',r=>wild?r.team:[r.team,r.target],true)
+ const selected=filters.Team.value
+ choose('Gear',r=>{
+   if(wild)return r.gear
+   if(selected==='All'||r.team===r.target)return [r.gear,r.other]
+   return r.team===selected?r.gear:r.other
+ },true)
+ choose('Region',r=>wild?r.target:[],true)
+ filters.Region.parentNode.hidden=!wild
+ choose('Battle seed',r=>r.seed,true)
+ const pairs=new Map(),actors=new Set(),cols=new Set(),stats=new Map()
+ for(const r of rows){
+   const a=actor(r.team,r.gear),b=wild?name(r.target):actor(r.target,r.other)
+   const selectedFirst=selected==='All'||r.team===r.target?a<b:r.team===selected
+   const [x,y]=wild||selectedFirst?[a,b]:[b,a]
+   const key=x+' vs '+y
+   if(!pairs.has(key))pairs.set(key,{x,y,legs:[[],[]]})
+   pairs.get(key).legs[+(a!==x)].push(r)
+   for(const [t,u,win] of wild?[[a,b,won(r)]]:[[a,b,won(r)],[b,a,!won(r)]]){
+     actors.add(t);cols.add(u)
+     const id=t+'|'+u
+     if(!stats.has(id))stats.set(id,[0,0])
+     const s=stats.get(id);s[0]+=+win;s[1]++
+   }
+ }
+ let first=0,paired=0
+ const details=[]
+ for(const {x,y,legs:[a,b]} of pairs.values()){
+   const [w,n]=stats.get(x+'|'+y)
+   const seeds=unique(a.map(r=>r.seed).filter(s=>s!=null))
+   const matches=seeds.filter(s=>a.filter(r=>r.seed===s).length===1&&b.filter(r=>r.seed===s).length===1)
+   for(const seed of matches){
+     const left=a.filter(r=>r.seed===seed),right=b.filter(r=>r.seed===seed)
+     first+=Number(won(left[0]))+Number(won(right[0]));paired+=2
+   }
+   const size=wild?seeds.length:matches.length
+   const note=size<8?'<b>Small sample</b>':wild?'Observed':n!==2*size?'<b>Uneven coverage</b>':w/n<.4||w/n>.6?'<b>Review</b>':'Within target'
+   details.push([x,y,w+'–'+(n-w),pct(w,n)+bar(w,n),pct(a.filter(won).length,a.length),wild?'—':pct(b.filter(r=>!won(r)).length,b.length),size,note])
+ }
+ const matrix='<table><tr><th>Row team</th>'+[...cols].map(c=>'<th>'+c.replace(' / ','<br>')+'</th>').join('')+'</tr>'+[...actors].map(a=>'<tr><th>'+a+'</th>'+[...cols].map(b=>{
+   const [w,n]=stats.get(a+'|'+b)||[0,0]
+   if(!n)return '<td>—</td>'
+   const color=w/n<.4?'#fbd7c5':w/n>.6?'#afe4db':'#e7edf4'
+   return '<td style="text-align:center;background:'+color+'">'+pct(w,n)+'<small>'+w+' W / '+(n-w)+' L</small></td>'
+ }).join('')+'</tr>').join('')+'</table>'
+ const rounds=rows.map(r=>r.rounds),wins=rows.filter(won).length
+ const histogram=[[1,4],[5,8],[9,12],[13,20],[21,Infinity]].map(([l,h])=>{
+   const count=rounds.filter(r=>r>=l&&r<=h).length
+   return '<div class="pair"><span>'+(l===21?'21+':l+'–'+h)+' rounds</span><strong>'+count+'</strong></div>'+bar(count,rows.length)
+ }).join('')
+ const combat=Object.entries(group(rows,r=>actor(r.team,r.gear))).map(([a,list])=>[a,list.length,...['enemyHP','hpLost','healing','shielding','mana','knockouts'].map(k=>{
+   const v=list.map(r=>r[k]).filter(Number.isFinite)
+   return v.length?(v.reduce((n,x)=>n+x,0)/v.length).toLocaleString('en',{maximumFractionDigits:1})+(v.length<list.length?' (n='+v.length+')':''):'—'
+ })])
+ const insight=wild?'Player wins: '+wins+' of '+rows.length:paired?'The opening team won '+first+' of '+paired+' mirrored fights.':'No unique mirrored seed pairs.'
+ view.innerHTML='<section><h2>'+name(filters.Mode.value)+' / '+rows.length+' fights</h2><p>'+insight+' '+(wild?'Wild encounters have no win-rate target.':'The opener and responder use different controllers. This split cannot isolate turn order.')+'</p>'+
+ '<h2>Win rate by opponent</h2><p>Read across each row. A dash means no test. Colours mark rates below 40%, from 40–60% and above 60%.</p>'+matrix+'</section>'+
+ '<div class="cols"><section><h2>Battle length</h2>'+histogram+'</section><section><h2>'+(wild?'Player':'Opening side')+' results</h2>'+wins+' wins / '+(rows.length-wins)+' losses — '+pct(wins,rows.length)+bar(wins,rows.length)+
+ (wild?'':'Mirrored opener win rate: '+pct(first,paired)+(paired?bar(first,paired):'')+'<p>Only one fight each way on the same seed counts here. Repeated and missing seeds are excluded.</p>')+
+ '<p>Longest: '+Math.max(...rounds)+' rounds. Average: '+(rounds.reduce((x,y)=>x+y,0)/rows.length).toFixed(1)+'.</p></section></div>'+
+ '<section><h2>Matchup checks</h2><p>Results for the left team. Fewer than eight '+(wild?'distinct':'paired')+' seeds is a small sample, not a balance verdict.</p>'+
+ table(['Team','Against','W–L','Win rate','Opened','Replied',wild?'Seeds':'Paired seeds','Evidence'],details)+'</section>'+
+ '<section><h2>Combat averages per fight</h2><p>Opening team only. HP lost excludes shield absorption. Missing measurements are not zero.</p>'+
+ table(['Team / gear','Fights','Foe HP lost','HP lost','Healing','Shielding','Mana','Knockouts'],combat)+'</section>'+
+ '<section><details><summary>Individual battles ('+rows.length+')</summary>'+table(['Seed','Opened','Against','Opener result','Rounds','Actions'],rows.map(r=>[r.seed??'—',actor(r.team,r.gear),wild?name(r.target):actor(r.target,r.other),name(r.outcome),r.rounds,r.actions]))+'</details></section>'
+}
+render('Sample',true)
+</script></html>

@@ -24,6 +24,8 @@ internal static class GearSelfTest
         {
             Directory.CreateDirectory(directory);
             File.WriteAllText(report, "RUNNING");
+            if (Application.isBatchMode && AudioListener.volume != 0f)
+                throw new InvalidOperationException("Headless audio was re-enabled during startup.");
             var fingerprint = BuildFingerprint();
             GearProgression.PracticeCap = GearRarity.Legendary;
             GearChecks.Run();
@@ -55,6 +57,21 @@ internal static class GearSelfTest
                     !GearRegistry.RerollModifiers(gear, 0) ||
                     gear.UpgradesTo != null || gear.UpgradeMaterials.Count == 0)
                     throw new InvalidOperationException("Legendary reroll failed");
+                if (slot == 0)
+                {
+                    for (var i = 0; i < 2; i++)
+                    {
+                        var stored = GearGenerator.Generate(template, 20, GearSource.Chest, GearRarity.Epic);
+                        if (!GearRegistry.TryGetRecord(stored, out var item)) throw new Exception("Missing stash fixture");
+                        item.Stashed = true;
+                        item.Gem = GearAffix.Health;
+                    }
+                    GearJournal.Current.KeeperWins = 3;
+                    GearLoadout.Saved.Add(new GearLoadout("Plus", new[] { gear.ID, 0, 0, 0, 0, 0 }));
+                    GearForge.ReadStock("-5:1");
+                    VendorStock.BeginEncounter();
+                    VendorStock.FinishEncounter(true);
+                }
                 var data = new SaveGameData
                 {
                     ProgressionBools = new List<string> { RandomizedModeState.SaveMarker },
@@ -91,12 +108,30 @@ internal static class GearSelfTest
                     throw new InvalidOperationException("Wrong item restored");
                 Plugin.ModLog.LogInfo($"[GearSelfTest] Slot {slot + 1} restored {gear.GetName()}");
             }
+            RandomizedModeState.PendingNewGameSelection = true;
+            if (!SaveFileReadPatch.RestoreSelection(previews, 0, true) || !SaveFileReadPatch.CarryingGear ||
+                VendorStock.Wins != 1 || GearJournal.Current.KeeperWins != 3)
+                throw new InvalidOperationException("Missing campaign fixture");
+            RandomizedModeState.PendingLoadedMode = true;
+            AccessTools.Method(typeof(NewGameMenuSetupPatch), "Postfix").Invoke(null, null);
+            if (SaveFileReadPatch.CarryingGear || !RandomizedModeState.Active || RandomizedModeState.PendingLoadedMode ||
+                GearSeed.Serialize() != seedStates[0] || VendorStock.Wins != 0 || GearJournal.Current.KeeperWins != 0 ||
+                GearRegistry.Stash.Count(r => r.Gem == GearAffix.Health) != 2 || GearForge.SerializeStock() != "-5:1" ||
+                !GearLoadout.Reserved(previews[0].Inventory.Single().Equipment.ID))
+                throw new InvalidOperationException("New Game Plus campaign state mismatch");
             RandomizedModeState.PendingNewGameSelection = false;
-            if (!SaveFileReadPatch.RestoreSelection(previews, 0, true))
-                throw new InvalidOperationException("New Game Plus failed to restore inventory");
-            var original = previews[0].Inventory.Single().Equipment;
-            if (original != template)
-                throw new InvalidOperationException($"Expected {template.name} ({template.ID}), got {original?.name} ({original?.ID})");
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (!SaveFileReadPatch.RestoreSelection(previews, 0, true))
+                    throw new InvalidOperationException("New Game Plus failed to restore inventory");
+                var stack = previews[0].Inventory.Single();
+                if (stack.Equipment != template || stack.Quantity != 3 || stack.Variation != 0)
+                    throw new InvalidOperationException("Incorrect vanilla stack after stash conversion");
+            }
+            if (!SaveFileReadPatch.RestoreSelection(previews, 0, false) || GearRegistry.Stash.Count() != 2 ||
+                previews[0].Inventory.Single().Quantity != 1 || VendorStock.Wins != 1 || GearJournal.Current.KeeperWins != 3)
+                throw new InvalidOperationException("New Game Plus changed the source save");
+            GearRegistry.ResetSession();
             CheckMenu(template);
             if (fingerprint != BuildFingerprint()) throw new IOException("Plugin changed during self-test");
             result = "PASS\n" + fingerprint;
@@ -197,6 +232,8 @@ internal static class GearSelfTest
         }
     }
 
+    private static bool KeepUpgradeToken(BaseItem __0) => !LegendaryTokenRegistry.IsToken(__0);
+
     internal static void Select(int index)
     {
         var popup = MultiChoicePopup.Instance;
@@ -296,6 +333,24 @@ internal static class GearSelfTest
         if (popup.IsOpen || menu.ItemList.IsLocked || record.RerollCount != 0)
             throw new Exception("Cancel changed item or left the menu locked");
         Plugin.ModLog.LogInfo("[GearSelfTest] Blacksmith inspection and cancellation passed.");
+        var savedBuild = new GearLoadout("Smith preview", new[] { item.ID, 0, 0, 0, 0, 0 });
+        var priorRecord = GearRegistry.SerializeRecord(record);
+        GearLoadout.Saved.Add(savedBuild);
+        try
+        {
+            AccessTools.Method(typeof(UpgradeMenu), "OnItemSelected").Invoke(menu, new object[] { row });
+            if (!popup.IsOpen || popup.MenuList.DisplayableItemCount != 7)
+                throw new Exception("Missing smith loadout option");
+            Select(5);
+            var information = PopupController.Instance;
+            if (!information.IsOpen || !information.Description.text.Contains("1. Smith preview") ||
+                !menu.ItemList.IsLocked || popup.IsOpen)
+                throw new Exception("Smith loadout inspection did not isolate the item list");
+            information.Close();
+            if (menu.ItemList.IsLocked || GearRegistry.SerializeRecord(record) != priorRecord)
+                throw new Exception("Smith loadout inspection changed gear or retained the list lock");
+        }
+        finally { GearLoadout.Saved.Remove(savedBuild); }
         var player = PlayerController.Instance;
         var originalInventory = player.Inventory;
         var originalGold = player.Gold;
@@ -328,14 +383,43 @@ internal static class GearSelfTest
                 PopupController.Instance.Close();
                 if (menu.ItemList.IsLocked) throw new Exception("Smith result left menu locked");
             }
+            var interrupted = new Harmony("com.adyem.randomizedgear.smithpaymentfixture");
+            try
+            {
+                interrupted.Patch(AccessTools.Method(typeof(InventoryManager), "RemoveItem"),
+                    prefix: new HarmonyMethod(typeof(GearSelfTest), nameof(KeepUpgradeToken)));
+                var unchanged = GearRegistry.SerializeRecord(epicRecord);
+                var tokenSeed = GearSeed.Serialize();
+                AccessTools.Method(typeof(UpgradeMenu), "OnItemSelected").Invoke(menu, new object[] { epicRow });
+                Select(0);
+                Select(1);
+                Dismiss();
+                if (GearRegistry.SerializeRecord(epicRecord) != unchanged || GearSeed.Serialize() != tokenSeed ||
+                    recipe.Any(c => inventory.GetItemQuantity(c.Item.GetComponent<BaseItem>(), 0) != c.Quantity))
+                    throw new Exception("Rejected token removal consumed materials or promoted the item");
+            }
+            finally { interrupted.UnpatchSelf(); }
+            MultiChoicePopup.ConfirmDelegate? cancelled = null;
+            var onConfirm = AccessTools.Field(typeof(MultiChoicePopup), "confirmDelegate");
             foreach (var choice in new[] { 0, 1 })
             {
                 AccessTools.Method(typeof(UpgradeMenu), "OnItemSelected").Invoke(menu, new object[] { epicRow });
                 Select(0);
                 CheckCancelDefault();
+                var currentQuote = (MultiChoicePopup.ConfirmDelegate)onConfirm.GetValue(popup);
+                if (choice == 0) cancelled = currentQuote;
+                else
+                {
+                    cancelled!(1);
+                    if (!popup.IsOpen || !menu.ItemList.IsLocked || epicRecord.Rarity != GearRarity.Epic ||
+                        PopupController.Instance.IsOpen || recipe.Any(c =>
+                            inventory.GetItemQuantity(c.Item.GetComponent<BaseItem>(), 0) != c.Quantity))
+                        throw new Exception("Stale smith confirmation affected a reopened quote");
+                }
                 Select(choice);
                 if (choice == 1)
                 {
+                    currentQuote(1);
                     var message = PopupController.Instance.Description.text;
                     if (!message.Contains(GearRegistry.PowerTooltip(epicRecord.LegendaryEffect)) ||
                         !message.Contains(GearRegistry.TooltipHeader(epicRecord)))
@@ -362,6 +446,11 @@ internal static class GearSelfTest
             var oldStats = epicRecord.Affixes.ToArray();
             var oldRolls = epicRecord.RollBasisPoints.ToArray();
             GearSeed.Start(54321);
+            var invoked = false;
+            if (SmithPayment.Settle(protectCosts, protectFee, () => { invoked = true; return false; }) ||
+                !invoked || player.Gold != protectFee ||
+                protectCosts.Any(c => inventory.GetItemQuantity(c.Item.GetComponent<BaseItem>(), 0) != c.Quantity))
+                throw new Exception("Rejected smith change consumed materials or gold");
             var protectRow = menu.ItemList.AddTextItem("Protection test", -1);
             protectRow.SetDisplayable(epic);
             void Protect()
@@ -497,6 +586,53 @@ internal static class GearSelfTest
             record.Set = originalSet;
             if (GearRegistry.SerializeRecord(record) != unaltered)
                 throw new Exception("Set change altered unrelated gear fields");
+            var donors = Enumerable.Range(1, 5).Select(level =>
+            {
+                var fixture = GearRegistry.AddRecord(template.ID, template.ID, level, GearRarity.Common,
+                    LegendaryEffect.None, 0, new[] { GearAffix.Attack }, new[] { 10000 });
+                var piece = GearRegistry.GetOrCreateEquipment(fixture.Id) ?? throw new Exception("No batch fixture");
+                inventory.AddItem(piece, 1, 0);
+                return piece;
+            }).ToArray();
+            var ordered = GearForge.Eligible(GearRarity.Common).ToArray();
+            if (ordered.Length != 5 || !ordered.All(donors.Contains) ||
+                !GearRegistry.TryGetRecord(ordered[4], out var lastDonor)) throw new Exception("Wrong smith batch");
+            void ReviewBatch()
+            {
+                row.SetDisplayable(item);
+                Open();
+                Select(2);
+                Select(3);
+                Select(0);
+                if (popup.MenuList.DisplayableItemCount != 7 || popup.MenuList.CurrentIndex != 0)
+                    throw new Exception("Expected four salvage rows before final page");
+                Select(1);
+                Select(5);
+                if (popup.MenuList.DisplayableItemCount != 5 || popup.MenuList.CurrentIndex != 0)
+                    throw new Exception("Missing final salvage page");
+            }
+            ReviewBatch();
+            Select(0);
+            if (menu.ItemList.IsLocked || donors.Any(d => inventory.GetItemQuantity(d, 0) != 1))
+                throw new Exception("Cancelled batch consumed items");
+            ReviewBatch();
+            lastDonor.Favourite = true;
+            Select(3);
+            Dismiss();
+            lastDonor.Favourite = false;
+            if (GearForge.Balance.Scrap != 0 || donors.Any(d => inventory.GetItemQuantity(d, 0) != 1))
+                throw new Exception("Stale batch consumed items");
+            ReviewBatch();
+            Select(3);
+            CheckCancelDefault();
+            Select(1);
+            Dismiss();
+            if (GearForge.Balance.Scrap != 4 || inventory.GetItemQuantity(ordered[0], 0) != 1 ||
+                ordered.Skip(1).Any(d => inventory.GetItemQuantity(d, 0) != 0))
+                throw new Exception("Incorrect reviewed salvage payout or exclusion");
+            inventory.RemoveItem(ordered[0], 1, 0);
+            GearForge.Reset();
+            row = menu.ItemList.AddTextItem("Gear test", -1);
             void Salvage(int confirm, bool stale = false)
             {
                 row.SetDisplayable(item);
@@ -626,6 +762,86 @@ internal static class GearSelfTest
                     throw new Exception("Temper receipt or cost differs from quote");
                 Dismiss();
                 Plugin.ModLog.LogInfo("[GearSelfTest] Empower and temper preview, stale data and receipts passed.");
+                var progress = ProgressManager.Instance;
+                var field = AccessTools.Field(typeof(ProgressManager), "Bools");
+                var originalFlags = field.GetValue(progress);
+                var flags = new List<string>();
+                try
+                {
+                    field.SetValue(progress, flags);
+                    GearForge.Restore(new[] { "RGM10", "1", "1600000000", "40", "4", "2", "" });
+                    var state = GearRegistry.SerializeRecord(epicRecord);
+                    var cursor = GearSeed.Serialize();
+                    if (GearForge.Families(epic).Length != 0) throw new Exception("Campaign reforge");
+                    flags.Add("AbandonedTowerFinalEvent");
+                    var families = GearForge.Families(epic);
+                    var next = families.First();
+                    if (families.Any(e => e.Type != epic.Type || e.ID == epicRecord.SourceEquipmentId || e.IsRelic) ||
+                        GearForge.Reforge(epic, GearGenerator.RewardPool(GameController.Instance.WorldData)
+                            .First(e => e.Type != epic.Type))) throw new Exception("Unsafe family offered");
+                    void ReforgeQuote()
+                    {
+                        var testRow = menu.ItemList.AddTextItem("Reforge", -1);
+                        testRow.SetDisplayable(epic);
+                        AccessTools.Method(typeof(UpgradeMenu), "OnItemSelected").Invoke(menu, new object[] { testRow });
+                        Select(2);
+                        Select(7);
+                        Select(0);
+                        if (!popup.IsOpen || popup.MenuList.CurrentSelected.Text.text != ForgeText.Current.Cancel ||
+                            popup.MenuList.DisplayableItemCount < epicRecord.Affixes.Count + 4)
+                            throw new Exception("Reforge preview incomplete");
+                    }
+                    ReforgeQuote();
+                    Select(0);
+                    ReforgeQuote();
+                    flags.Clear();
+                    Select(1);
+                    Dismiss();
+                    if (GearRegistry.SerializeRecord(epicRecord) != state || GearForge.Serialize() != "40|4|2|")
+                        throw new Exception("Cancelled or gated reforge charged");
+                    flags.Add("AbandonedTowerFinalEvent");
+                    ReforgeQuote();
+                    Select(1);
+                    Dismiss();
+                    var expected = GearRegistry.ParseRecord(state, "RGM13")!;
+                    expected.SourceEquipmentId = next.ID;
+                    expected.Implicit = GearFamilies.Inherent(next.name, true);
+                    if (GearForge.Reforge(epic, next) || GearForge.Serialize() != "20|2|1|" ||
+                        GearRegistry.SerializeRecord(expected) != GearRegistry.SerializeRecord(epicRecord) ||
+                        epic.GetName() != next.GetOriginalName() || epic.Icon != next.Icon ||
+                        inventory.GetItemQuantity(epic, 0) != 1 || cursor != GearSeed.Serialize())
+                        throw new Exception("Reforge identity, price or retained rolls");
+                    Plugin.ModLog.LogInfo("[GearSelfTest] Family preview, cancellation, gate, cost and retained rolls passed.");
+                    void GemQuote()
+                    {
+                        var testRow = menu.ItemList.AddTextItem("Socket", -1);
+                        testRow.SetDisplayable(epic);
+                        AccessTools.Method(typeof(UpgradeMenu), "OnItemSelected").Invoke(menu, new object[] { testRow });
+                        Select(2);
+                        Select(8);
+                        Select(0);
+                        if (!popup.IsOpen || popup.MenuList.CurrentSelected.Text.text != ForgeText.Current.Cancel)
+                            throw new Exception("Socket confirmation did not default to cancel");
+                    }
+                    GemQuote();
+                    Select(0);
+                    if (epicRecord.Gem.HasValue || GearForge.Serialize() != "20|2|1|") throw new Exception("Socket cancellation");
+                    GemQuote();
+                    Select(1);
+                    Dismiss();
+                    if (epicRecord.Gem != GearAffix.Health || GearForge.Serialize() != "5|0|1|" ||
+                        GearForge.Dismantle(new[] { epic })) throw new Exception("Socket cost or protection");
+                    GemQuote();
+                    Select(1);
+                    Dismiss();
+                    if (epicRecord.Gem.HasValue || GearForge.SerializeStock() != "-5:1") throw new Exception("Socket return");
+                    Plugin.ModLog.LogInfo("[GearSelfTest] Socket preview, cancellation, payment, protection and removal passed.");
+                }
+                finally
+                {
+                    field.SetValue(progress, originalFlags);
+                    GearForge.Reset();
+                }
             }
             finally
             {

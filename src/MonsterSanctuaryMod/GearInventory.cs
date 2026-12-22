@@ -8,7 +8,8 @@ namespace MonsterSanctuaryMod;
 internal static class GearInventory
 {
     internal static bool IsLocked(BaseItem item) => RandomizedModeState.Active &&
-        item is Equipment gear && GearRegistry.TryGetRecord(gear, out var record) && record.Locked;
+        item is Equipment gear && GearRegistry.TryGetRecord(gear, out var record) &&
+        (record.Locked || record.Gem.HasValue || GearLoadout.Reserved(record.Id));
 
     internal static bool IsGear(InventoryMenu.ECategory category) =>
         category == InventoryMenu.ECategory.Weapons || category == InventoryMenu.ECategory.Accessories;
@@ -46,6 +47,7 @@ internal static class GearInventory
     }
 
     internal static string Rolls(Equipment gear, GearRecord record) =>
+        string.Concat(GearForge.BonusLabels(record).Select(line => line + "\n")) +
         (record.Implicit.HasValue ? GearRegistry.InherentLabel(record, gear.Type == Equipment.EquipmentType.Weapon) + "\n" : "") +
         string.Join("\n", record.Affixes.Select((_, i) =>
             GearRegistry.DescribeRoll(record, i, gear.Type == Equipment.EquipmentType.Weapon)));
@@ -88,7 +90,7 @@ internal static class GearSelectionPatch
         if (!RandomizedModeState.Active || ___openType != InventoryMenu.EOpenType.Normal ||
             item.Displayable is not InventoryItem entry || entry.Item is not Equipment gear ||
             !GearRegistry.TryGetRecord(gear, out var record)) return true;
-        var labels = Actions(gear, record, out var effectsIndex);
+        var labels = Actions(gear, record, out var effectsIndex, out var storeIndex, out var usageIndex);
         GearInventory.Choice(__instance.MenuList, gear.GetName(), index =>
         {
             if (index == 0) record.Favourite = !record.Favourite;
@@ -98,12 +100,19 @@ internal static class GearSelectionPatch
                 GearInventory.Pinned = GearInventory.Pinned == gear ? null : gear;
                 return;
             }
+            else if (index == usageIndex)
+            {
+                LoadoutMenu.Usage(__instance.MenuList, gear);
+                return;
+            }
+            else if (index == storeIndex)
+            {
+                GearStash.Transfer(__instance, gear, record, true);
+                return;
+            }
             else if (index == effectsIndex)
             {
-                var details = GearRegistry.EffectDetails(record);
-                var wearers = RelicEchoCatalog.Wearers(gear);
-                if (wearers.Length != 0) details.Add(wearers);
-                ShowDetails(__instance.MenuList, gear, details);
+                ShowEffects(__instance.MenuList, gear, record);
                 return;
             }
             else if (index == 4 && GearInventory.Pinned != null)
@@ -121,12 +130,16 @@ internal static class GearSelectionPatch
         return false;
     }
 
-    private static void ShowDetails(MenuList list, Equipment gear, IEnumerable<string> lines)
+    internal static void ShowEffects(MenuList list, Equipment gear, GearRecord record)
     {
+        var lines = GearRegistry.EffectDetails(record);
+        var wearers = RelicEchoCatalog.Wearers(gear);
+        if (wearers.Length != 0) lines.Add(wearers);
         GearMessage.Show(list, gear.GetName(), string.Join("\n", lines));
     }
 
-    private static string[] Actions(Equipment gear, GearRecord record, out int effectsIndex)
+    internal static string[] Actions(Equipment gear, GearRecord record, out int effectsIndex, out int storeIndex,
+        out int usageIndex)
     {
         var t = InventoryText.Current;
         var pinned = GearInventory.Pinned;
@@ -139,6 +152,10 @@ internal static class GearSelectionPatch
         if (pinned != null && pinned != gear && pinned.Type == gear.Type) labels.Add(t.Compare);
         effectsIndex = GearRegistry.EffectDetails(record).Count == 0 ? -1 : labels.Count;
         if (effectsIndex >= 0) labels.Add(t.Effects);
+        storeIndex = GearStash.CanStore(gear) ? labels.Count : -1;
+        if (storeIndex >= 0) labels.Add(GearStash.Text.Store);
+        usageIndex = GearLoadout.Reserved(record.Id) ? labels.Count : -1;
+        if (usageIndex >= 0) labels.Add("Loadouts");
         labels.Add(ForgeText.Current.Cancel);
         return labels.ToArray();
     }
@@ -156,7 +173,7 @@ internal static class ShopFooter
 internal static class ShopInspection
 {
     private static float nextHintCheck;
-    internal static string Hint(bool compare)
+    internal static string Hint(bool compare, bool sell = false)
     {
         var input = InputController.RewiredPlayer?.controllers;
         var device = input?.GetLastActiveController();
@@ -164,7 +181,8 @@ internal static class ShopInspection
         var action = InputController.GetActionMapping(EInputType.Interact);
         var key = device == null ? null : input?.maps.GetFirstElementMapWithAction(device, action, true)?.elementIdentifierName;
         var label = string.IsNullOrWhiteSpace(key) ? action : key;
-        return label + ": " + (compare ? InventoryText.Current.Browse : InventoryText.Current.Rolls);
+        return label + ": " + (sell ? ForgeText.Current.SellBatch :
+            compare ? InventoryText.Current.Browse : InventoryText.Current.Rolls);
     }
 
     internal static void Update()
@@ -174,19 +192,23 @@ internal static class ShopInspection
         if (shop == null || shop.CurrentTrader == null) return;
         var list = shop.MenuList;
         if (list == null || !list.IsOpen || !list.IsSelecting || list.IsLocked ||
-            list.CurrentSelected?.Displayable is not Equipment stock || stock.IsRelic ||
             shop.TradePopup.MenuList.IsOpen || PopupController.Instance?.IsOpen != false ||
             MultiChoicePopup.Instance?.IsOpen != false) return;
+        var row = list.CurrentSelected?.Displayable;
+        var selling = row is InventoryItem;
+        var stock = selling ? ((InventoryItem)row!).Item as Equipment : row as Equipment;
+        if (stock == null || stock.IsRelic || (selling && !GearRegistry.IsGenerated(stock))) return;
         // A device switch or remap need not move the cursor. Never re-open
         // the offer or run pricing again just to update the button label.
         var now = UnityEngine.Time.unscaledTime;
         if (now >= nextHintCheck)
         {
             nextHintCheck = now + .2f;
-            GearFooterPatch.RefreshShopHint(shop.ItemTooltip, stock, Hint(GearInventory.Pinned?.Type == stock.Type));
+            GearFooterPatch.RefreshShopHint(shop.ItemTooltip, stock, Hint(GearInventory.Pinned?.Type == stock.Type, selling));
         }
-        if (InputController.Instance?.GetKeyDown(EInputType.Interact) == true)
-            Browse(shop, stock);
+        if (InputController.Instance?.GetKeyDown(EInputType.Interact) != true) return;
+        if (selling) BulkSale.Open(shop, stock);
+        else Browse(shop, stock);
     }
 
     internal static void Browse(TradeMenu shop, Equipment stock)
@@ -220,6 +242,7 @@ internal static class ShopInspection
         var header = GearRegistry.TooltipHeader(record);
         if (marker.Length != 0) header += "  |  " + marker + ForgeText.Current.AutoStar;
         var lines = new List<string> { header };
+        lines.AddRange(GearForge.BonusLabels(record));
         if (record.Implicit.HasValue) lines.Add(GearRegistry.InherentLabel(record, weapon));
         for (var i = 0; i < record.Affixes.Count; i++)
             lines.Add(GearRegistry.DescribeRoll(record, i, weapon));
@@ -232,8 +255,11 @@ internal static class ShopInspection
         var wearers = RelicEchoCatalog.Wearers(preview);
         if (wearers.Length != 0) lines.Add(wearers);
         var effects = string.Join("\n", lines);
-        var body = effects.Length == 0 ? rolls : rolls + "\n" + effects;
         var mesh = PopupController.Instance.Description;
+        var suggestion = DropNotices.WearerHint(preview, record, compact: true);
+        if (suggestion.Length != 0 && GearMessage.FitsPage(mesh, rolls + "\n" + suggestion))
+            rolls += "\n" + suggestion;
+        var body = effects.Length == 0 ? rolls : rolls + "\n" + effects;
         if (effects.Length == 0 || GearMessage.FitsPage(mesh, body))
         {
             GearMessage.Show(shop.MenuList, preview.GetName(), body);
@@ -336,6 +362,8 @@ internal static class GearSort
         }
         var bestIndex = labels.Count;
         labels.Add(t.BestRoll);
+        if (menu is InventoryMenu) labels.Add($"{GearStash.Text.Name} ({GearRegistry.Stash.Count()})");
+        if (menu is InventoryMenu) labels.Add("Loadouts");
         labels.Add(t.Standard);
         labels.Add(ForgeText.Current.Cancel);
         GearInventory.Choice(list, t.Sort, index =>
@@ -353,6 +381,16 @@ internal static class GearSort
             if (index == 6 && menu is InventoryMenu)
             {
                 LootFilter.Open(list);
+                return;
+            }
+            if (index == bestIndex + 1 && menu is InventoryMenu stashMenu)
+            {
+                GearStash.Browse(stashMenu);
+                return;
+            }
+            if (index == bestIndex + 2 && menu is InventoryMenu builds)
+            {
+                LoadoutMenu.Open(builds);
                 return;
             }
             if (index == labels.Count - 2)

@@ -10,6 +10,36 @@ internal static class GearBalance
     internal const float MaximumTotalDamageReduction = 0.50f;
     internal const float DamageReductionPerAffix = 0.05f;
 
+    internal static float SlotDamageBonus(float bonus, int slot) => slot == 1 ? bonus * .5f : bonus;
+
+    internal static float OutfitDamage(float[] bonuses)
+    {
+        float factor = 1;
+        for (int i = 0; i < bonuses.Length; i++) factor *= 1f + SlotDamageBonus(bonuses[i], i);
+        return factor - 1f;
+    }
+
+    // Keep the no-tradeoff guarantee even when a passive masks a raw loss.
+    // A gain that disappears after slot rounding is not an improvement.
+    internal static int NoticeChange(float raw, float applied) =>
+        raw < 0 || applied < 0 ? -1 : applied > 0 ? 1 : 0;
+
+    // Multipliers affect positive bonuses only. Slot weighting and rounding
+    // still apply to penalties. Critical stats round in percentage points.
+    internal static int SlotPoints(float amount, float multiplier, int slot, bool critical)
+    {
+        var weighted = amount * (amount > 0 ? multiplier : 1f) * (slot == 1 ? .5f : 1f);
+        return Mathf.RoundToInt(critical ? weighted * 100f : weighted);
+    }
+
+    // Replace only the worn item's multiplier, keeping other bonuses intact.
+    internal static float SwapDamage(float current, int slot, float before, float after)
+    {
+        var prior = 1f + SlotDamageBonus(before, slot);
+        return before == after || prior <= 0f ? current :
+            current / prior * (1f + SlotDamageBonus(after, slot));
+    }
+
     internal static int GetAffixCount(GearRarity rarity) => rarity switch
     {
         GearRarity.Common => 1,
@@ -59,6 +89,28 @@ internal static class GearBalance
         return odds;
     }
 
+    // Interpolate between campaign targets before roll quality and the
+    // family trait allocation. These are item levels, not story gates.
+    private static readonly (int Level, int Power)[] WeaponCurve =
+    {
+        (1, 25), (8, 60), (16, 95), (24, 135), (32, 190), (42, 300)
+    };
+
+    internal static float WeaponPower(int level)
+    {
+        var previous = WeaponCurve[0];
+        if (level <= previous.Level) return previous.Power;
+        for (var i = 1; i < WeaponCurve.Length; i++)
+        {
+            var next = WeaponCurve[i];
+            if (level <= next.Level)
+                return previous.Power + (float)(level - previous.Level) * (next.Power - previous.Power) /
+                    (next.Level - previous.Level);
+            previous = next;
+        }
+        return previous.Power;
+    }
+
     internal static float GetMagnitude(GearAffix affix, int itemLevel, int rollBasisPoints, bool weapon)
     {
         // Damage reduction is intentionally independent of item level and roll
@@ -72,9 +124,8 @@ internal static class GearBalance
         var roll = Mathf.Clamp(rollBasisPoints / 10000f, 0.85f, 1.15f);
         var value = affix switch
         {
-            GearAffix.Attack => Mathf.Lerp(25f, weapon ? 120f : 90f, progress),
-            GearAffix.Magic => Mathf.Lerp(25f, weapon ? 120f : 90f, progress),
-            GearAffix.HybridOffense => Mathf.Lerp(25f, 120f, progress) * 0.70f,
+            GearAffix.Attack or GearAffix.Magic => weapon ? WeaponPower(itemLevel) : 0f,
+            GearAffix.HybridOffense => weapon ? WeaponPower(itemLevel) * 0.70f : 0f,
             GearAffix.PhysicalDefense => Mathf.Lerp(12f, 65f, progress),
             GearAffix.MagicalDefense => Mathf.Lerp(12f, 65f, progress),
             GearAffix.Health => Mathf.Lerp(120f, 650f, progress),
@@ -95,6 +146,7 @@ internal static class GearBalance
             GearAffix.HealingReceived or GearAffix.ShieldReceived => Mathf.Lerp(0.04f, 0.10f, progress),
             GearAffix.DebuffResistance => Mathf.Lerp(0.025f, 0.07f, progress),
             GearAffix.CritResistance => Mathf.Lerp(0.01f, 0.035f, progress),
+            GearAffix.GeneralDamage => Mathf.Lerp(0.015f, 0.05f, progress),
             _ => 0f
         };
 

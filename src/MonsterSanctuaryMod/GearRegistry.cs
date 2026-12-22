@@ -20,6 +20,7 @@ internal static class GearRegistry
     private const string SeedVersion = "RGM7";
 
     private static readonly Dictionary<int, GearRecord> Records = new();
+    internal static IEnumerable<GearRecord> Stash => Records.Values.Where(item => item.Stashed);
     private static readonly Dictionary<int, Equipment> RuntimeEquipment = new();
     private static int _nextId = FirstGeneratedId;
     private static readonly FieldInfo? ReferenceableCacheField =
@@ -200,9 +201,8 @@ internal static class GearRegistry
                 equipment.Type == Equipment.EquipmentType.Weapon);
         }
         NormalizeRecord(record, equipment.Type == Equipment.EquipmentType.Weapon);
-        RefreshEquipment(equipment, record);
         newRarity = record.Rarity;
-        return true;
+        return RefreshEquipment(equipment, record);
     }
 
     internal static bool RerollModifiers(Equipment equipment, int? index = null, int protectedMask = 0)
@@ -225,8 +225,7 @@ internal static class GearRegistry
         {
             GearGenerator.RerollAffixes(record, weapon);
         }
-        RefreshEquipment(equipment, record);
-        return true;
+        return RefreshEquipment(equipment, record);
     }
 
     internal static IEnumerable<LegendaryEffect> GetLegendaryEffects(Monster monster)
@@ -283,6 +282,8 @@ internal static class GearRegistry
 
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
         var total = record.Implicit == soughtAffix ? InherentValue(record, weapon) : 0f;
+        if (record.Gem == soughtAffix) total += GearForge.Bonus(soughtAffix, record.ItemLevel, true);
+        if (record.Enchant == soughtAffix) total += GearForge.Bonus(soughtAffix, record.ItemLevel, false);
         for (var i = 0; i < record.Affixes.Count; i++)
         {
             if (record.Affixes[i] == soughtAffix)
@@ -328,8 +329,7 @@ internal static class GearRegistry
     internal static float RolledValue(GearRecord record, int index, GearAffix stat, int level, int roll, bool weapon)
     {
         var value = GearBalance.GetMagnitude(stat, level, roll, weapon);
-        if (!record.Implicit.HasValue || stat == GearAffix.DamageReduction) return value;
-        return index == 0 || (index == 1 && record.Affixes[0] == GearAffix.DamageReduction) ? value * .9f : value;
+        return record.FundsImplicit(index, stat) ? value * .9f : value;
     }
 
     private static float InherentValue(GearRecord record, bool weapon) =>
@@ -342,6 +342,7 @@ internal static class GearRegistry
     internal static IEnumerable<string> StatLabels(GearRecord record, bool weapon)
     {
         if (record.Implicit.HasValue) yield return InherentLabel(record, weapon);
+        foreach (var bonus in GearForge.BonusLabels(record)) yield return bonus;
         for (var i = 0; i < record.Affixes.Count; i++)
         {
             var affix = record.Affixes[i];
@@ -375,7 +376,9 @@ internal static class GearRegistry
 
     internal static void ResetSession()
     {
+        DropNotices.Clear();
         VendorStock.Reset();
+        GearLoadout.Saved.Clear();
         GearJournal.Current = new GearJournal();
         GearFilter.Clear();
         GearForge.Reset();
@@ -459,6 +462,33 @@ internal static class GearRegistry
         }
 
         var header = lines[0].Split('|');
+        var augmented = header[0] == "RGM15";
+        if (augmented)
+        {
+            if (header.Length != 17) throw new FormatException("Incomplete forge stock");
+            GearForge.ReadStock(header[16]);
+            header = header.Take(16).ToArray();
+            header[0] = "RGM14";
+        }
+        if (header[0] == "RGM14")
+        {
+            if (header.Length != 16) throw new FormatException("Incomplete loadouts");
+            GearLoadout.Restore(header[15]);
+            header = header.Take(15).ToArray();
+            header[0] = "RGM13";
+        }
+        // RGM12 appends a four-bit Keeper milestone mask. All preceding
+        // fields and the individual item format remain identical to RGM11.
+        var keeperWins = 0;
+        var stashFormat = header[0] == "RGM13";
+        if (stashFormat || header[0] == "RGM12")
+        {
+            if (header.Length != 15 || !int.TryParse(header[14], NumberStyles.None,
+                CultureInfo.InvariantCulture, out keeperWins) || keeperWins > 15)
+                throw new FormatException("Invalid Keeper milestones");
+            header = header.Take(14).ToArray();
+            header[0] = "RGM11";
+        }
         if (header.Length < 3 ||
             header[0] is not ("RGM11" or "RGM10" or "RGM9" or "RGM8" or SeedVersion or FileVersion or "RGM5" or "RGM4" or "RGM3" or "RGM2" or "RGM1"))
         {
@@ -472,6 +502,7 @@ internal static class GearRegistry
             if (header.Length != (header[0] switch { "RGM11" => 14, "RGM10" => 12, _ => 11 }))
                 throw new FormatException("Incomplete stock or journal");
             if (header.Length >= 12) GearJournal.Current = GearJournal.Read(header[11]);
+            GearJournal.Current.KeeperWins = keeperWins;
             GearForge.Restore(header.Take(7).ToArray());
             if (header[7] != "0") GearSeed.Restore(header.Take(9).ToArray());
             else if (header[8] != "0,0,0,0") throw new FormatException("Invalid unseeded cursors");
@@ -492,7 +523,7 @@ internal static class GearRegistry
 
         for (var i = 1; i < lines.Length; i++)
         {
-            var record = ParseRecord(lines[i], header[0] == "RGM11" ? "RGM11" :
+            var record = ParseRecord(lines[i], augmented ? "RGM15" : stashFormat ? "RGM13" : header[0] == "RGM11" ? "RGM11" :
                 merchant || header[0] == SeedVersion ? FileVersion : header[0]);
             if (record == null || Records.ContainsKey(record.Id))
             {
@@ -503,6 +534,8 @@ internal static class GearRegistry
         }
 
         if (merchant) VendorStock.Restore(header);
+        if (GearLoadout.Saved.Any(build => build.Ids.Any(id => id != 0 && !Records.ContainsKey(id))))
+            throw new FormatException("Missing loadout reference");
         Plugin.Debug($"Loaded {Records.Count} randomized gear records from {Path.GetFileName(path)}.");
         return true;
     }
@@ -565,16 +598,17 @@ internal static class GearRegistry
         try
         {
             Directory.CreateDirectory(GetRegistryDirectory());
-            var header = FormattableString.Invariant($"RGM11|1|{_nextId}|{GearForge.Serialize()}|{GearSeed.Serialize()}|{VendorStock.Serialize()}|{GearJournal.Current.Serialize()}|{VendorStock.Wins}|{GearSeed.HuntPosition}");
+            var header = FormattableString.Invariant($"RGM15|1|{_nextId}|{GearForge.Serialize()}|{GearSeed.Serialize()}|{VendorStock.Serialize()}|{GearJournal.Current.Serialize()}|{VendorStock.Wins}|{GearSeed.HuntPosition}|{GearJournal.Current.KeeperWins}|{GearLoadout.Serialize()}|{GearForge.SerializeStock()}");
             if (references != null)
             {
                 references = new HashSet<int>(references);
                 VendorStock.IncludeIn(references);
+                foreach (var build in GearLoadout.Saved) references.UnionWith(build.Ids);
             }
             var lines = new List<string> { header };
             // Filter only this snapshot. Older backups and live Unity objects
             // can still refer to the discarded IDs; never recycle them.
-            lines.AddRange(Records.Values.Where(record => references == null || references.Contains(record.Id))
+            lines.AddRange(Records.Values.Where(record => record.Stashed || references == null || references.Contains(record.Id))
                 .OrderBy(record => record.Id).Select(SerializeRecord));
 
             var path = GetSlotPath(slot);
@@ -661,11 +695,17 @@ internal static class GearRegistry
         }
 
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
+        if (record.Gem is GearAffix gem) Add(gem, GearForge.Bonus(gem, record.ItemLevel, true));
+        if (record.Enchant is GearAffix enchant) Add(enchant, GearForge.Bonus(enchant, record.ItemLevel, false));
         for (var i = record.Implicit.HasValue ? -1 : 0; i < record.Affixes.Count; i++)
         {
             var affix = i < 0 ? record.Implicit!.Value : record.Affixes[i];
             var amount = i < 0 ? InherentValue(record, weapon) :
                 RolledValue(record, i, affix, record.ItemLevel, record.RollBasisPoints[i], weapon);
+            Add(affix, amount);
+        }
+        void Add(GearAffix affix, float amount)
+        {
             switch (affix)
             {
                 case GearAffix.Attack: equipment.Attack += Mathf.RoundToInt(amount); break;
@@ -686,6 +726,7 @@ internal static class GearRegistry
                 case GearAffix.DodgeChance: equipment.DodgeChance += amount; break;
                 case GearAffix.FirstHitDamage: equipment.FirstHitDamageIncrease += amount; break;
                 case GearAffix.NonCritDamage: equipment.NonCritDamage += amount; break;
+                case GearAffix.GeneralDamage: equipment.DamageBonus += amount; break;
             }
         }
 
@@ -793,7 +834,7 @@ internal static class GearRegistry
             or GearAffix.HealingEffect or GearAffix.Lifesteal
             or GearAffix.DodgeChance or GearAffix.FirstHitDamage or GearAffix.NonCritDamage
             or GearAffix.ManaPercent or GearAffix.HealingReceived or GearAffix.ShieldReceived
-            or GearAffix.DebuffResistance or GearAffix.CritResistance
+            or GearAffix.DebuffResistance or GearAffix.CritResistance or GearAffix.GeneralDamage
             ? $"{magnitude * 100f:0.##}%"
             : Mathf.RoundToInt(magnitude).ToString(CultureInfo.InvariantCulture);
 
@@ -815,19 +856,33 @@ internal static class GearRegistry
             ((int)record.Rarity).ToString(CultureInfo.InvariantCulture),
             ((int)record.LegendaryEffect).ToString(CultureInfo.InvariantCulture),
             record.RelicEchoEquipmentId.ToString(CultureInfo.InvariantCulture),
-            ((record.Locked ? 1 : 0) | (record.Favourite ? 2 : 0)).ToString(CultureInfo.InvariantCulture),
+            ((record.Locked ? 1 : 0) | (record.Favourite ? 2 : 0) | (record.Stashed ? 4 : 0)).ToString(CultureInfo.InvariantCulture),
             record.RerollCount.ToString(CultureInfo.InvariantCulture),
             affixes,
             rolls,
             ((int)record.Set).ToString(CultureInfo.InvariantCulture)
-        }) + (record.Implicit is GearAffix stat ? "|" + ((int)stat).ToString(CultureInfo.InvariantCulture) : "");
+        }) + (record.Implicit is GearAffix stat ? "|" + ((int)stat).ToString(CultureInfo.InvariantCulture) : "") +
+            (record.Gem.HasValue || record.Enchant.HasValue
+                ? FormattableString.Invariant($"|A{(int?)record.Gem ?? 0}:{(int?)record.Enchant ?? 0}") : "");
     }
 
     internal static GearRecord? ParseRecord(string line, string version)
     {
         var parts = line.Split('|');
         GearAffix? inherent = null;
-        if (version == "RGM11")
+        GearAffix? gem = null, enchant = null;
+        if (version == "RGM15" && parts.Length >= 13 && parts[parts.Length - 1].StartsWith("A", StringComparison.Ordinal))
+        {
+            var extra = parts[parts.Length - 1].Substring(1).Split(':');
+            if (extra.Length != 2) return null;
+            if (extra[0] != "0") gem = (GearAffix)ParseInt(extra[0]);
+            if (extra[1] != "0") enchant = (GearAffix)ParseInt(extra[1]);
+            if ((!gem.HasValue && !enchant.HasValue) || (gem.HasValue && !GearForge.Gems.Contains(gem.Value)) ||
+                (enchant.HasValue && !GearForge.Recoverable(enchant.Value)) || ParseInt(parts[4]) < (int)GearRarity.Epic) return null;
+            Array.Resize(ref parts, parts.Length - 1);
+        }
+        var stashFormat = version is "RGM13" or "RGM14" or "RGM15";
+        if (stashFormat || version is "RGM11" or "RGM12")
         {
             if (parts.Length == 13)
             {
@@ -846,12 +901,14 @@ internal static class GearRegistry
         var modern = version != "RGM1";
         var echoOffset = size >= 11 ? 1 : 0;
         var flags = version is "RGM4" or "RGM5" or FileVersion ? ParseInt(parts[7]) : 0;
-        if (flags < 0 || flags > 3) return null;
+        if (flags < 0 || flags > (stashFormat ? 7 : 3)) return null;
 
         var record = new GearRecord
         {
             Id = ParseInt(parts[0]),
             Implicit = inherent,
+            Gem = gem,
+            Enchant = enchant,
             BaseEquipmentId = ParseInt(parts[1]),
             SourceEquipmentId = ParseInt(parts[modern ? 2 : 1]),
             ItemLevel = GearBalance.ClampItemLevel(ParseInt(parts[modern ? 3 : 2])),
@@ -860,6 +917,7 @@ internal static class GearRegistry
             RelicEchoEquipmentId = echoOffset == 1 ? ParseInt(parts[6]) : 0,
             Locked = (flags & 1) != 0,
             Favourite = (flags & 2) != 0,
+            Stashed = (flags & 4) != 0,
             Set = version == FileVersion ? (GearSet)ParseInt(parts[11]) : GearSet.None,
             RerollCount = modern ? ParseInt(parts[7 + echoOffset]) : 0
         };

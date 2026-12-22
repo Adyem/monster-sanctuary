@@ -18,7 +18,9 @@ internal static class VendorStock
     internal static void BeginEncounter() => ledger.BeginEncounter();
     internal static void FinishEncounter(bool eligible)
     {
-        if (ledger.FinishEncounter(eligible)) Restock();
+        if (!ledger.FinishEncounter(eligible)) return;
+        Restock();
+        GearForge.CollectFarm(PlayerController.Instance?.Monsters?.FarmMonsters);
     }
     internal static Equipment? Quote { get; set; }
     private static Func<TradePopup, BaseItem, bool>? pendingPurchase;
@@ -35,10 +37,13 @@ internal static class VendorStock
         var trader = menu.CurrentTrader;
         if (trader == null || !GearRegistry.TryGetRecord(preview, out var record)) return;
         var coupons = menu.CouponTrader;
+        var buyer = PlayerController.Instance;
+        var inventory = buyer?.Inventory;
         var amount = coupons ? GearPrices.Coupons(stock) : GearPrices.Purchase(stock);
         var snapshot = GearRegistry.SerializeRecord(record);
         Quote = preview;
         pendingPurchase = (owner, selected) =>
+            buyer != null && buyer == PlayerController.Instance && inventory != null && buyer.Inventory == inventory &&
             popup == owner && owner.MenuList.IsOpen && stock != null && selected == stock &&
             menu != null && UIController.Instance?.TradeMenu == menu && trader != null &&
             menu.CurrentTrader == trader && preview != null && Quote == preview &&
@@ -81,10 +86,11 @@ internal static class VendorStock
     internal static bool Sold(GameObject trader, Equipment stock) =>
         trader != null && ledger.Lookup(Key(trader, stock)) == 0;
 
-    internal static void Complete(GameObject trader, Equipment stock, Equipment preview)
+    internal static bool Complete(GameObject trader, Equipment stock, Equipment preview)
     {
-        if (trader == null || preview == null || Listed(trader, stock) != preview) return;
-        if (ledger.Sell(Key(trader, stock), preview.ID)) GearRegistry.DiscardOffer(preview.ID);
+        if (trader == null || preview == null || Listed(trader, stock) != preview ||
+            !ledger.Sell(Key(trader, stock), preview.ID)) return false;
+        return true;
     }
 
     internal static int Gold(GameObject trader, Equipment stock, GearRecord offer) =>
@@ -124,8 +130,9 @@ internal static class VendorStock
             source.Rarity, source.LegendaryEffect, source.RelicEchoEquipmentId, source.Affixes, source.RollBasisPoints);
         copy.Set = source.Set;
         copy.Implicit = source.Implicit;
-        copy.AwaitingDelivery = LootFilter.Current != null;
-        return GearRegistry.GetOrCreateEquipment(copy.Id) ?? throw new InvalidOperationException("Unavailable vendor item");
+        copy.AwaitingDelivery = LootFilter.Current != null || DropNotices.Enabled;
+        try { return GearRegistry.GetOrCreateEquipment(copy.Id) ?? throw new InvalidOperationException("Unavailable vendor item"); }
+        catch { GearRegistry.DiscardOffer(copy.Id); throw; }
     }
 
     internal static void Reset()
@@ -154,6 +161,7 @@ internal static class VendorSale
 {
     private static Func<TradePopup, BaseItem, int, int, bool>? pending;
     internal static bool Pending => pending != null;
+    internal static int Payout(Equipment item) => Mathf.RoundToInt(item.Price * .3f);
 
     internal static void Clear() => pending = null;
     private static void Prefix()
@@ -166,18 +174,18 @@ internal static class VendorSale
     {
         var trader = UIController.Instance.TradeMenu.CurrentTrader;
         var player = PlayerController.Instance;
-        if (trader == null || player == null || !GearRegistry.TryGetRecord(item, out var record) || record.Locked) return;
+        if (trader == null || player == null || !GearRegistry.TryGetRecord(item, out var record) || GearInventory.IsLocked(item)) return;
         var inventory = player.Inventory;
         var snapshot = GearRegistry.SerializeRecord(record);
         var price = item.Price;
-        var payout = Mathf.RoundToInt(price * .3f);
+        var payout = Payout(item);
         pending = (owner, selected, quantity, limit) =>
         {
             if (owner != popup || item == null || selected != item || trader == null ||
                 UIController.Instance?.TradeMenu?.CurrentTrader != trader || player == null ||
                 player != PlayerController.Instance || inventory == null || player.Inventory != inventory ||
                 GearRegistry.TryGetRuntimeEquipment(record.Id) != item ||
-                !GearRegistry.TryGetRecord(item, out var current) || current != record ||
+                !GearRegistry.TryGetRecord(item, out var current) || current != record || GearInventory.IsLocked(item) ||
                 !Valid(quantity, limit, player.Gold, payout, price, item.Price, snapshot, GearRegistry.SerializeRecord(current)))
                 return false;
             var bag = item.Type == Equipment.EquipmentType.Weapon ? inventory.Weapons : inventory.Accessories;
@@ -192,6 +200,40 @@ internal static class VendorSale
         string snapshot, string current) =>
         quantity == 1 && limit == 1 && gold >= 0 && payout > 0 && gold <= int.MaxValue - payout &&
         price == quotedPrice && snapshot == current;
+
+    // Both paths have already consumed the quote and checked their distinct protection rules.
+    internal static bool Settle(PlayerController player, Equipment[] items, long payout)
+    {
+        var inventory = player.Inventory;
+        var gold = player.Gold;
+        if (items.Length == 0 || gold < 0 || payout <= 0 || payout > int.MaxValue - gold ||
+            inventory.Weapons.Concat(inventory.Accessories).Any(row => row == null)) return false;
+        var before = new EquipmentBagSnapshot(inventory);
+        var pinned = GearInventory.Pinned;
+        try
+        {
+            foreach (var item in items)
+            {
+                inventory.RemoveItem(item, 1, 0);
+                if (inventory.GetItemQuantity(item, 0) != 0)
+                    throw new InvalidOperationException("Gear removal failed");
+            }
+            if (player.Inventory != inventory || player.Gold != gold || !before.Removed(items))
+                throw new InvalidOperationException("Unexpected inventory or gold change");
+            player.Gold = gold + (int)payout;
+            if (player.Gold != gold + payout) throw new InvalidOperationException("Incorrect sale payout");
+            if (items.Contains(pinned)) GearInventory.Pinned = null;
+            return true;
+        }
+        catch (Exception error)
+        {
+            before.Restore();
+            player.Gold = gold;
+            GearInventory.Pinned = pinned;
+            Plugin.ModLog.LogWarning($"Gear sale cancelled: {error.Message}");
+            return false;
+        }
+    }
 
     internal static bool Take(TradePopup popup, BaseItem? item, int quantity, int limit)
     {

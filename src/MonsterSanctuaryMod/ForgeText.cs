@@ -29,6 +29,47 @@ internal sealed class ForgeText
     };
     internal string Cancel => CancelLabels[_index];
 
+    private static readonly string[] ReforgeLabels =
+    {
+        "Reforge", "Reforger", "Reforjar", "Umschmieden", "Riforgia", "Reforjar", "Перековка", "重铸", "打ち直す"
+    };
+    internal string Reforge => ReforgeLabels[_index];
+    internal string Gem => GemLabels[_index];
+    internal string Enchant => EnchantLabels[_index];
+    internal string Disenchant => DisenchantLabels[_index];
+    private static readonly string[] GemLabels = { "Gem", "Gemme", "Gema", "Edelstein", "Gemma", "Gema", "Самоцвет", "宝石", "宝石" };
+    private static readonly string[] EnchantLabels = { "Enchant", "Enchanter", "Encantar", "Verzaubern", "Incanta", "Encantar", "Зачаровать", "附魔", "付与" };
+    private static readonly string[] DisenchantLabels = { "Disenchant", "Désenchanter", "Desencantar", "Entzaubern", "Disincanta", "Desencantar", "Распылить", "分解", "分解" };
+
+    private static readonly string[] SellBatchLabels =
+    {
+        "Bulk sell", "Vente groupée", "Venta en lote", "Sammelverkauf", "Vendita multipla",
+        "Venda em lote", "Продать группой", "批量出售", "まとめて売却"
+    };
+    internal string SellBatch => SellBatchLabels[_index];
+
+    private static readonly string[] ExcludeLabels = {
+        "Keep this item", "Garder cet objet", "Conservar objeto", "Gegenstand behalten", "Conserva oggetto",
+        "Manter item", "Оставить предмет", "保留此物品", "この装備を残す"
+    };
+    private static readonly string[] IncludeLabels = {
+        "Include in sale", "Inclure dans la vente", "Incluir en venta", "Zum Verkauf hinzufügen", "Includi nella vendita",
+        "Incluir na venda", "Добавить к продаже", "加入出售列表", "売却対象に戻す"
+    };
+    internal string ToggleSale(bool selected) => (selected ? ExcludeLabels : IncludeLabels)[_index];
+    private static readonly string[] SalvageAgainLabels = {
+        "Include in salvage", "Recycler cet objet", "Incluir en reciclaje", "Wieder verwerten", "Includi nel riciclo",
+        "Incluir na reciclagem", "Добавить в разбор", "加入分解列表", "分解対象に戻す"
+    };
+    internal string ToggleSalvage(bool selected) => (selected ? ExcludeLabels : SalvageAgainLabels)[_index];
+
+    private static readonly string[] ExcludedLabels =
+    {
+        "Excluded", "Exclus", "Excluidos", "Ausgenommen", "Esclusi",
+        "Excluídos", "Исключено", "已排除", "対象外"
+    };
+    internal string Excluded => ExcludedLabels[_index];
+
     private static readonly string[] KeepAllLabels = {
         "Keep all", "Tout garder", "Conservar todo", "Alles behalten", "Tieni tutto",
         "Guardar tudo", "Оставить всё", "全部保留", "すべて残す"

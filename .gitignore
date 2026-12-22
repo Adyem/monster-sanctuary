@@ -7,6 +7,8 @@
 !README.md
 !/docs/
 !/docs/randomized-gear-design.md
+!/docs/build-benchmarks.md
+!/docs/practice-tactics.md
 !agents.md
 !/src/
 !/src/MonsterSanctuaryMod/
@@ -14,7 +16,17 @@
 !/src/MonsterSanctuaryMod/*.csproj
 !/scripts/
 !/scripts/*.ps1
+!/scripts/balance-view.html
+!/scripts/test-balance-view.mjs
+!/scripts/balance-book.mjs
+!/scripts/balance-baselines/
+!/scripts/balance-baselines/*.csv
 /scripts/prepare-save-load-test.ps1
+.secrets
+.secrets.*
+/scripts/sync-balance.py
+/scripts/__pycache__/
+/outputs/
 
 # Installed game, runtime, loader and generated plugin files
 /Monster Sanctuary_Data/

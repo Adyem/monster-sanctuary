@@ -9,6 +9,7 @@ namespace MonsterSanctuaryMod;
 internal sealed class GearJournal
 {
     internal static GearJournal Current { get; set; } = new();
+    internal int KeeperWins { get; set; }
     private readonly SortedSet<string> entries = new(StringComparer.Ordinal);
 
     private static string Key(char category, int id) => category + id.ToString(CultureInfo.InvariantCulture);

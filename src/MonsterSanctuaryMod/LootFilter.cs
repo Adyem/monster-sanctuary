@@ -13,6 +13,11 @@ internal sealed partial class LootFilter
     private GearRarity minimum;
     private int level, quality;
     private bool active;
+    private bool notices, starredOnly, showWearer = true;
+    private GearRarity noticeRank = GearRarity.Rare;
+    private bool batch;
+    private GearRarity through = GearRarity.Common;
+    private int keepRoll = 105;
     private static ConfigFile? settings;
     private readonly HashSet<GearAffix> wanted = new();
     private readonly HashSet<GearSet> sets = new();
@@ -22,12 +27,31 @@ internal sealed partial class LootFilter
         Bind(config);
         if (Environment.GetCommandLineArgs().Any(a => a == "-rgmSelfTest" || a == "-rgmMenuReview")) return;
         settings = config;
-        Current = Read(config) is { active: true } rule ? rule : null;
+        Read(config).Activate();
+    }
+
+    private void Activate()
+    {
+        Current = active ? this : null;
+        DropNotices.Configure(notices, noticeRank, starredOnly, showWearer);
+        BattleSalvage.Batch = batch;
+        BattleSalvage.Through = through;
+        BattleSalvage.KeepRoll = keepRoll;
     }
 
     internal static void Bind(ConfigFile config)
     {
         const string section = "Loot";
+        config.Bind(section, "BattleBatch", false, "Preselect low-roll non-set battle drops for review. Requires confirmation; overrides single battle salvage.");
+        config.Bind(section, "SalvageThrough", GearRarity.Common,
+            "Highest rarity to preselect: Common, Magic or Rare. Higher settings disable selection.");
+        config.Bind(section, "KeepRollPercent", 105,
+            new ConfigDescription("Always keep pieces with any roll at or above this percentage.",
+                new AcceptableValueRange<int>(85, 115)));
+        config.Bind(section, "DropNotices", false, "Show new equipment after returning to exploration.");
+        config.Bind(section, "NoticeRarity", GearRarity.Rare, "Lowest rarity to announce.");
+        config.Bind(section, "NoticeFavouritesOnly", false, "Only announce starred equipment.");
+        config.Bind(section, "NoticeWearer", true, "Suggest an active monster for drops and inspected shop offers, including new set bonuses.");
         var enabled = config.Bind(section, "AutoFavourite", false,
             "Star matching new drops and purchases. Never sells, destroys or locks items. Restart after editing.");
         var rarity = config.Bind(section, "MinimumRarity", GearRarity.Epic, "Lowest rarity to star.");
@@ -52,7 +76,16 @@ internal sealed partial class LootFilter
         {
             return new LootFilter((GearRarity)rarity, level, quality, (string)file["Loot", "AnyModifier"].BoxedValue,
                 (string)file["Loot", "AnySet"].BoxedValue)
-                { active = (bool)file["Loot", "AutoFavourite"].BoxedValue };
+                {
+                    active = (bool)file["Loot", "AutoFavourite"].BoxedValue,
+                    batch = (bool)file["Loot", "BattleBatch"].BoxedValue,
+                    through = (GearRarity)file["Loot", "SalvageThrough"].BoxedValue,
+                    keepRoll = (int)file["Loot", "KeepRollPercent"].BoxedValue,
+                    notices = (bool)file["Loot", "DropNotices"].BoxedValue,
+                    noticeRank = (GearRarity)file["Loot", "NoticeRarity"].BoxedValue,
+                    starredOnly = (bool)file["Loot", "NoticeFavouritesOnly"].BoxedValue,
+                    showWearer = (bool)file["Loot", "NoticeWearer"].BoxedValue
+                };
         }
         catch (ArgumentException e)
         {

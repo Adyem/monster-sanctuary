@@ -225,25 +225,6 @@ internal static class UpgradeEconomy
         return true;
     }
 
-    internal static void Consume(List<ItemQuantity> materials, int gold)
-    {
-        var player = PlayerController.Instance;
-        if (player == null)
-        {
-            return;
-        }
-
-        player.Gold -= gold;
-        foreach (var cost in materials)
-        {
-            var item = cost.Item?.GetComponent<BaseItem>();
-            if (item != null)
-            {
-                player.Inventory.RemoveItem(item, cost.Quantity, 0);
-            }
-        }
-    }
-
     internal static string DescribeCost(GearRecord record, UpgradeOperation operation, int protectedCount = 0)
     {
         var parts = GetMaterials(record, operation)

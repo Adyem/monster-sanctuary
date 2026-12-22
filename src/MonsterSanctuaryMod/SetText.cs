@@ -23,6 +23,16 @@ internal sealed class SetText
     internal string Bonuses(GearSet set) => set == GearSet.None ? "" :
         $"2: {Bonus(set, 2)}  3: {Bonus(set, 3)}\n4: {Bonus(set, 4)}";
 
+    internal string TierChanges(GearSet set, int from, int to)
+    {
+        if (set == GearSet.None || from == to) return "";
+        var lines = new List<string>();
+        var change = to > from ? Gain : Lose;
+        for (var tier = Math.Max(2, Math.Min(from, to) + 1); tier <= Math.Min(4, Math.Max(from, to)); tier++)
+            lines.Add($"{change} ({tier}): {Bonus(set, tier)}");
+        return string.Join("\n", lines);
+    }
+
     internal string Progress(GearSet set, int count)
     {
         if (set == GearSet.None || count < 1) return "";

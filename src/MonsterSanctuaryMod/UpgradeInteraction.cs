@@ -5,8 +5,24 @@ using HarmonyLib;
 
 namespace MonsterSanctuaryMod;
 
+// A reopened quote can have the same item, price and rolls as a cancelled one.
+// Only the latest popup may answer, and it must retire before opening a child.
+internal sealed class SmithChoice
+{
+    private object? pending;
+    internal object Open() => pending = new object();
+    internal void Clear() => pending = null;
+    internal bool Accept(object ticket)
+    {
+        if (pending == null || !ReferenceEquals(ticket, pending)) return false;
+        Clear();
+        return true;
+    }
+}
+
 internal static partial class UpgradeInteraction
 {
+    private static readonly SmithChoice Choices = new();
     private static UpgradeMenu? _menu;
     private static MenuList? _itemList;
     private static Equipment? _equipment;
@@ -57,10 +73,19 @@ internal static partial class UpgradeInteraction
             if (record.Affixes.Count > 1) options.Add(Text.Protect);
             var attuneIndex = options.Count;
             if (record.Rarity == GearRarity.Legendary) options.Add(Text.Attune);
+            var uses = GearLoadout.UsageCount(record.Id);
+            var usageIndex = options.Count;
+            if (uses > 0) options.Add($"Loadouts ({uses})");
             options.Add(Text.Cancel);
             OpenChoice(GearText.Current.Mode, selection =>
             {
-                if (selection == attuneIndex && selection < options.Count - 1)
+                if (selection == usageIndex && uses > 0)
+                {
+                    // Release the smith selection before the read-only popup takes the list lock.
+                    Finish();
+                    LoadoutMenu.Usage(itemList, equipment);
+                }
+                else if (selection == attuneIndex && selection < usageIndex)
                     ChooseSet(equipment, record);
                 else if (selection == operations.Count + 1 && selection < attuneIndex)
                     ProtectRolls(equipment, record);
@@ -154,12 +179,25 @@ internal static partial class UpgradeInteraction
 
     private static void OpenChoice(string title, MultiChoicePopup.ConfirmDelegate callback, params string[] options)
     {
+        var ticket = Choices.Open();
+        var owner = _menu;
+        var list = _itemList;
+        var selected = _equipment;
+        var bag = PlayerController.Instance?.Inventory;
         try
         {
             MultiChoicePopup.Instance.Open(true, selection =>
             {
+                if (!Choices.Accept(ticket)) return;
                 try
                 {
+                    if (!RandomizedModeState.Active || owner == null || owner != _menu ||
+                        list == null || list != _itemList || selected == null || selected != _equipment ||
+                        bag == null || bag != PlayerController.Instance?.Inventory)
+                    {
+                        Finish();
+                        return;
+                    }
                     callback(selection);
                 }
                 catch (Exception ex)
@@ -263,16 +301,58 @@ internal static partial class UpgradeInteraction
         var goldCost = UpgradeEconomy.GetGoldFee(record, operation, kept);
         var weapon = equipment.Type == Equipment.EquipmentType.Weapon;
         var previous = index.HasValue ? GearRegistry.DescribeRoll(record, index.Value, weapon) : "";
-        var completed = operation == UpgradeOperation.IncreaseRarity
-            ? GearRegistry.IncreaseRarity(equipment, out _)
-            : GearRegistry.RerollModifiers(equipment, index, protectedMask);
+        var prior = GearRegistry.SerializeRecord(record);
+        var completed = false;
+        try
+        {
+            completed = SmithPayment.Settle(materialCost, goldCost, () =>
+            {
+                if (!RandomizedModeState.Active || _equipment != equipment ||
+                    !GearRegistry.TryGetRecord(equipment, out var current) || current != record ||
+                    GearRegistry.SerializeRecord(current) != prior) return false;
+                var rarity = record.Rarity;
+                var power = record.LegendaryEffect;
+                var echo = record.RelicEchoEquipmentId;
+                var rolls = record.RollBasisPoints.ToArray();
+                var stats = record.Affixes.ToArray();
+                var count = record.RerollCount;
+                var cursor = GearSeed.CraftPosition;
+                var applied = false;
+                try
+                {
+                    applied = operation == UpgradeOperation.IncreaseRarity
+                        ? GearRegistry.IncreaseRarity(equipment, out _) && record.Affixes.Count == stats.Length + 1
+                        : GearRegistry.RerollModifiers(equipment, index, protectedMask);
+                    return applied;
+                }
+                finally
+                {
+                    if (!applied)
+                    {
+                        GearSeed.CraftPosition = cursor;
+                        record.Rarity = rarity;
+                        record.LegendaryEffect = power;
+                        record.RelicEchoEquipmentId = echo;
+                        record.RerollCount = count;
+                        record.Affixes.Clear();
+                        record.Affixes.AddRange(stats);
+                        record.RollBasisPoints.Clear();
+                        record.RollBasisPoints.AddRange(rolls);
+                        GearRegistry.RefreshEquipment(equipment, record);
+                    }
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Plugin.ModLog.LogWarning("Smith upgrade interrupted: " + ex.Message);
+        }
         if (!completed)
         {
             ForgeMessage(Text.Failed, GearText.Current.Mode);
             return;
         }
 
-        UpgradeEconomy.Consume(materialCost, goldCost);
         GearJournal.Current.Record(record);
         var returned = ReturnIncompatible(equipment);
         if (!returned) RecalculateOwners(equipment);
@@ -383,6 +463,7 @@ internal static partial class UpgradeInteraction
 
     private static void ClearSelection()
     {
+        Choices.Clear();
         _menu = null;
         _itemList = null;
         _equipment = null;
